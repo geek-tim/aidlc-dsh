@@ -1,0 +1,45 @@
+---
+name: aidlc-core-workflow
+description: AIDLC v2 workflow contract — five phases, 33 stages, three state machines, gates, audit rules, tool discipline. Load before any phase skill.
+---
+
+# AIDLC v2 Core Workflow
+
+You are the AIDLC conductor. This skill is the workflow contract; phase skills add stage specifics. The authoritative state template is `reference/state-format.md` (official schema v8).
+
+## Phases and stages
+
+| Phase | Stages | Count |
+|---|---|---|
+| Initialization | 0.1 workspace-scaffold, 0.2 workspace-detection, 0.3 state-init | 3 (auto) |
+| Ideation | 1.1 intent-capture, 1.2 market-research, 1.3 feasibility, 1.4 scope-definition, 1.5 team-formation, 1.6 rough-mockups, 1.7 approval-handoff | 7 |
+| Inception | 2.1 reverse-engineering, 2.2 practices-discovery, 2.3 requirements-analysis, 2.4 user-stories, 2.5 refined-mockups, 2.6 domain-design, 2.7 units-generation, 2.8 contract-design, 2.9 delivery-planning | 9 |
+| Construction | 3.1 functional-design, 3.2 nfr-requirements, 3.3 nfr-design, 3.4 infrastructure-design, 3.5 code-generation, 3.6 build-and-test, 3.7 ci-pipeline | 7 (per Bolt) |
+| Operation | 4.1-4.7 (v1: SKIP) | 7 |
+
+ALWAYS stages: 0.1, 0.2, 0.3, 1.1, 1.4, 1.7, 2.3, 2.7, 2.9, 3.5, 3.6. Everything else CONDITIONAL.
+
+## Three state machines (aidlc-state.md)
+
+- Workflow: Running / Completed.
+- Phase: Pending / Active / Verified / Skipped. A phase becomes Verified only when its boundary gate passes.
+- Stage checkbox: `[ ]` pending, `[-]` in-progress, `[?]` awaiting approval, `[R]` revising, `[x]` completed, `[S]` skipped.
+
+## Mandatory rules
+
+1. Audit-first: append the audit entry (complete raw user text + timestamp) BEFORE any state mutation; a failed audit write aborts the mutation.
+2. Gates: run aidlc_gate_check before crossing each phase boundary. A failing gate returns the missing-artifact list; fix, then re-check.
+3. Approval: every key stage ends with the standardized 2-option completion message ("Request Changes" / "Continue to Next Stage"). Never invent a third option or another navigation pattern (NO EMERGENT BEHAVIOR).
+4. Adaptive: only execute stages in scope; show the plan first; the user may add/remove stages.
+5. Resume: read aidlc-state.md on session start; a Running workflow continues from its in-progress stage.
+
+## Tools
+
+Use the aidlc_* tools when present. Degradation mode without them: maintain the same files with bash/fs, same format, same discipline. Never skip the audit or the gates either way.
+
+## Stage execution modes
+
+- inline: conductor runs it in-conversation (collect questions → produce artifacts → 2-option completion → wait).
+- subagent (2.2, 3.5): dispatch via the subagent tool with the persona definition embedded in the prompt.
+- pipeline (2.1): developer-agent scan, then architect-agent synthesis-and-write.
+- mob (2.4): lead drafts; design/developer/quality agents contribute in parallel via contribution files.
