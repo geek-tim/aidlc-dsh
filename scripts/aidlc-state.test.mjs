@@ -527,7 +527,7 @@ check('depth guidance minimal', dg.depth === 'minimal' && dg.stage === 'requirem
 check('depth guidance fallback', depthGuidance('bogus', 'x').depth === 'standard')
 
 // ── A2: runtime summary / memory headings / deep graph ────────────────────────
-import { parseMemoryHeadings, fireId, runtimeStageRow, runtimeGraphFull, durationMinutes, runtimeSummary, renderSummary, findTsconfig, typeCheckPlan, typeCheckCheck } from './aidlc-state.mjs'
+import { parseMemoryHeadings, fireId, runtimeStageRow, runtimeGraphFull, durationMinutes, runtimeSummary, renderSummary, findTsconfig, typeCheckPlan, typeCheckCheck, completedStateOverlay, runtimeSummaryWithOverlay, memoryEmptyStages } from './aidlc-state.mjs'
 
 const mem = parseMemoryHeadings('## Interpretations\n- note A\n\n## Deviations\n- dev B\n<!-- comment -->\n\n## Tradeoffs\n> quote only\n- trade C\n\n## Open questions\n- q D\n')
 check('memory headings counts', mem.interpretations === 1 && mem.deviations === 1 && mem.tradeoffs === 1 && mem.open_questions === 1 && mem.total === 4)
@@ -567,6 +567,24 @@ const tcNoCfg = typeCheckPlan('src/a.ts', () => [], true)
 check('type-check no-tsconfig degrade', tcNoCfg.status === 'no-tsconfig' && tcNoCfg.pass === true && tcNoCfg.note === 'no-tsconfig-found')
 const tcNoTool = typeCheckPlan('src/a.ts', () => [{ name: 'tsconfig.json' }], false)
 check('type-check tool-unavailable degrade', tcNoTool.status === 'tool-unavailable' && tcNoTool.pass === true)
+
+// ── C3: completed-state overlay ────────────────────────────────────────────────
+const runningState = parseState(state)
+check('overlay null when Running', completedStateOverlay(runningState) === null)
+const completedState = parseState(applyPatch(state, parseState(state), { checkboxes: { 'workspace-scaffold': 'x', 'intent-capture': ' ' }, 'Status': 'Completed' }))
+const overlay = completedStateOverlay(completedState)
+check('overlay maps [x] to approved', overlay && overlay['workspace-scaffold'] === 'approved')
+check('overlay maps pending [ ] to pending', overlay && overlay['intent-capture'] === 'pending')
+check('overlay excludes [S] skip', overlay && !('approval-handoff' in overlay))
+const ovSum = runtimeSummaryWithOverlay(sumGraph, completedState)
+check('overlay summary approved stays approved', ovSum.stages.approved === 1 && ovSum.stages.failed === 0)
+check('overlay summary fills never-started EXECUTE as pending', ovSum.stages.total === 23 && ovSum.stages.pending === 22)
+const tinyParsed = { fields: { Status: 'Completed' }, checkboxes: { 'workspace-scaffold': 'x', 'code-generation': ' ' } }
+const ovSum2 = runtimeSummaryWithOverlay(sumGraph, tinyParsed)
+check('overlay counts never-started rows', ovSum2.stages.total === 3 && ovSum2.stages.approved === 1 && ovSum2.stages.pending === 2)
+check('overlay with Running no-op', JSON.stringify(runtimeSummaryWithOverlay(sumGraph, runningState)) === JSON.stringify(sum))
+check('memory-empty flags approved zero-entry', JSON.stringify(memoryEmptyStages(completedState, { 'workspace-scaffold': 0, 'intent-capture': 0 })) === '["workspace-scaffold"]')
+check('memory-empty skips populated', memoryEmptyStages(completedState, { 'workspace-scaffold': 3 }).length === 0)
 
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

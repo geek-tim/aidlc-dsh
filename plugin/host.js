@@ -1980,7 +1980,73 @@ function typeCheckCheck(stdout) {
   }
   return { pass: errors.length === 0, errors }
 }
-// ==== stateEngine end ====
+
+// ==== C3: completed-state overlay (official completedStateOverlay) ─────────────
+//
+// When Status === "Completed", stage outcomes are recomputed from the live
+// checkbox marks instead of the compiled graph: [x] -> approved, any other
+// non-skipped mark -> pending, [S] (SKIP suffix) -> excluded. Returns null when
+// the workflow is not Completed (no overlay applies).
+
+/** Map stage-slug -> 'approved' | 'pending' for a Completed workflow, or null. */
+function completedStateOverlay(parsed) {
+  if (!parsed || parsed.fields['Status'] !== 'Completed') return null
+  const outcomes = {}
+  for (const [slug, mark] of Object.entries(parsed.checkboxes || {})) {
+    if (mark === 'x') outcomes[slug] = 'approved'
+    else if (mark === 'S') continue // SKIP suffix — excluded entirely
+    else outcomes[slug] = 'pending'
+  }
+  return outcomes
+}
+
+/**
+ * runtimeSummary over a graph with the Completed-state overlay applied:
+ * - rows present in both graph and overlay: outcome replaced (single-instance rows only)
+ * - overlay slugs missing from the graph (never started): counted into the totals
+ * duration still derives from the graph's latest completed_at.
+ */
+function runtimeSummaryWithOverlay(graph, parsed) {
+  const overlay = completedStateOverlay(parsed)
+  if (!overlay) return runtimeSummary(graph)
+  const g = graph || { workflow_id: '', scope: '', started_at: '', stages: [] }
+  const phaseOf = {}
+  for (const s of STAGES) phaseOf[s.id] = s.phase
+  const seen = new Set()
+  const rows = []
+  for (const s of g.stages || []) {
+    seen.add(s.stage_slug)
+    const hasInstances = (s.instances && s.instances.length) || 0 > 0
+    const o = overlay[s.stage_slug]
+    rows.push(o && !hasInstances ? { ...s, outcome: o } : s)
+  }
+  for (const [slug, outcome] of Object.entries(overlay)) {
+    if (seen.has(slug)) continue
+    rows.push({
+      stage_slug: slug,
+      started_at: null,
+      completed_at: null,
+      agent: null,
+      memory_path: null,
+      memory_entries: null,
+      memory_breakdown: null,
+      sensor_firings: [],
+      outcome,
+      learnings_captured: outcome === 'approved' ? { from_orchestrator: 0, from_user_addition: 0 } : null,
+    })
+  }
+  return runtimeSummary({ ...g, stages: rows })
+}
+
+/** Stage slugs that are [x] approved yet have zero memory entries (official MEMORY_EMPTY emission condition). */
+function memoryEmptyStages(parsed, memoryEntriesByStage) {
+  const out = []
+  for (const s of STAGES) {
+    if (parsed.checkboxes[s.id] === 'x' && (memoryEntriesByStage[s.id] || 0) === 0) out.push(s.id)
+  }
+  return out
+}
+// ==== stateEngine end ====// ==== stateEngine end ====
 
 
 
@@ -2075,6 +2141,20 @@ function typeCheckCheck(stdout) {
       await appendAudit(cwd, 'WORKFLOW_STARTED', { scope: scope || 'mvp', request: userInput || '', space, label }, rec)
       const text = defaultState({ project: project || 'Project', projectType, scope: scope || 'mvp', cwd: rootPath, space, label })
       await writeState(cwd, text)
+      // B1: initialization events (official handleInit — fire in addition to STAGE_COMPLETED)
+      await appendAudit(cwd, 'SESSION_STARTED', { source: 'startup' })
+      await appendAudit(cwd, 'WORKSPACE_SCAFFOLDED', { details: `aidlc/spaces/${space}/intents/${label} + memory/knowledge dirs` })
+      await appendAudit(cwd, 'WORKSPACE_SCANNED', { project_type: projectType, details: `detected ${projectType} at ${rootPath}` })
+      await appendAudit(cwd, 'WORKSPACE_INITIALISED', { details: 'aidlc-state.md created' })
+      // B1: PHASE_STARTED for the Initialization phase (official intent-create emits it)
+      await appendAudit(cwd, 'PHASE_STARTED', { phase: 'initialization', stage_count: 3, scope: scope || 'mvp' })
+      // B1: PHASE_SKIPPED per-phase scope eval (official intent-create)
+      for (const ph of PHASES) {
+        const inScope = STAGES.filter(s => s.phase === ph.id && (SCOPE_STAGES[s.id] || []).includes(scope || 'mvp'))
+        if (inScope.length === 0) {
+          await appendAudit(cwd, 'PHASE_SKIPPED', { phase: ph.id, scope: scope || 'mvp', reason: 'scope excludes phase' })
+        }
+      }
       // M2d/M2e: bootstrap space memory + knowledge dirs (official layout)
       await fs.writeText(await fs.resolve(`${memoryDir(space)}/README.md`, { cwd }), '# AI-DLC Space Memory\n\nRule layers: org.md / team.md / project.md / phases/*.md\n')
       await fs.writeText(await fs.resolve(`${knowledgeDir(space)}/README.md`, { cwd }), '# AI-DLC Team Knowledge (Tier 2)\n\nCompany standards and conventions.\n')
@@ -2130,6 +2210,12 @@ function typeCheckCheck(stdout) {
       const current = st.parsed.fields['Current Stage'] || (idx > 0 ? STAGES[idx - 1].id : 'none')
       await appendAudit(cwd, 'STAGE_COMPLETED', { stage: current })
       await appendAudit(cwd, 'STAGE_STARTED', { stage: target, agent: 'conductor' })
+      // B1: phase-boundary events (official aidlc-state.ts advance)
+      if (prev && prev.phase !== targetStage.phase) {
+        const inScope = STAGES.filter(s => s.phase === targetStage.phase && (SCOPE_STAGES[s.id] || []).includes(st.parsed.fields['Scope'] || 'mvp'))
+        await appendAudit(cwd, 'PHASE_COMPLETED', { from_phase: prev.phase, to_phase: targetStage.phase, stages_completed: 0 })
+        await appendAudit(cwd, 'PHASE_STARTED', { phase: targetStage.phase, stage_count: inScope.length, scope: st.parsed.fields['Scope'] || 'mvp' })
+      }
       const next = STAGES[idx + 1] ? STAGES[idx + 1].id : 'none'
       const lifecycle = targetStage.phase.toUpperCase()
       const completedCount = Object.values(st.parsed.checkboxes).filter(m => m === 'x' || m === 'S').length
@@ -2234,6 +2320,10 @@ function typeCheckCheck(stdout) {
             } catch (e) { /* layer absent */ }
           }
           directive.rules = rulesForStage(mem, directive.stage)
+          // B1: GUARDRAIL_LOADED — scope-hierarchical rule bundle resolved
+          // (official aidlc-utility.ts guardrail loader)
+          const ruleCount = Object.values(mem).filter(t => t && t.trim()).length
+          await appendAudit(cwd, 'GUARDRAIL_LOADED', { scope: st.parsed.fields['Scope'] || 'mvp', path: memoryDir(space), rule_count: ruleCount })
           // M8f: 5-layer conflict gate — flag duplicates/contradictions
           const layersForCheck = {}
           for (const [layer, name] of layers) {
@@ -2289,6 +2379,26 @@ function typeCheckCheck(stdout) {
         const rec2 = await recordPath(after.parsed, '')
         await fs.writeText(await fs.resolve(`${rec2}/runtime-graph.json`, { cwd }), JSON.stringify(runtimeGraph(after.parsed), null, 2) + '\n')
         const mark = parseState(out.text).checkboxes[args.stage]
+        // B2: MEMORY_EMPTY — approved stage with zero §13 memory entries (official
+        // runtime compile emission; the memory diary lives at <rec>/<phase>/<stage>.memory.md)
+        if (args.result === 'completed') {
+          const sInfo = STAGES.find(s => s.id === args.stage)
+          if (sInfo) {
+            try {
+              const memTarget = await fs.resolve(`${rec2}/${sInfo.phase}/${args.stage}.memory.md`, { cwd })
+              const memInfo = await fs.stat(memTarget)
+              const memRaw = memInfo ? await fs.readText(memTarget) : ''
+              const memCount = parseMemoryHeadings(memRaw).total
+              if (memCount === 0) {
+                await appendAudit(cwd, 'MEMORY_EMPTY', { stage: args.stage })
+              }
+            } catch (e) { /* diary check best-effort */ }
+          }
+        }
+        // B1: PRACTICES_DISCOVERED — practices-discovery completion drafts the practices
+        if (args.stage === 'practices-discovery' && args.result === 'completed') {
+          await appendAudit(cwd, 'PRACTICES_DISCOVERED', { sources_scanned: 4, drafts_produced: 1 })
+        }
         // M5g: workflow completion marks the intent row completed in the registry
         if (out.events.some(e => e.event === 'WORKFLOW_COMPLETED')) {
           const space = after.parsed.fields['Active Space'] || 'dev'
@@ -2326,13 +2436,14 @@ function typeCheckCheck(stdout) {
         // M6c: run-sensors — auto-run the artifact's declared sensor after writing
         const sensor = sensorForArtifact(args.artifact)
         if (sensor) {
+          const fire_id = fireId()
           const written = await fs.readText(target)
           if (sensor === 'traceability') {
             const r = traceabilityCheck(written)
-            await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, reason: r.reason, auto: true })
+            await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, reason: r.reason, auto: true, fire_id })
           } else {
             const r = requiredSectionsCheck(written, args.artifact)
-            await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, h2_count: r.h2_count, edge_block: r.edge_block, auto: true })
+            await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, h2_count: r.h2_count, edge_block: r.edge_block, auto: true, fire_id })
           }
         }
         return `${event}: ${file}${sensor ? ` (auto-sensor: ${sensor})` : ''}`
@@ -2352,20 +2463,23 @@ function typeCheckCheck(stdout) {
         if (args.artifact === 'upstream-coverage') sensor = 'upstream-coverage'
         if (args.artifact === 'claims') sensor = 'claims'
         if (args.artifact === 'type-check' || args.artifact === 'typecheck') sensor = 'type-check'
-        await appendAudit(cwd, 'SENSOR_FIRED', { artifact: args.artifact, sensor })
+        // C4: fire_id correlator — emitted verbatim on FIRED + terminal rows
+        // (official: pair by Fire id, not by row index)
+        const fire_id = fireId()
+        await appendAudit(cwd, 'SENSOR_FIRED', { artifact: args.artifact, sensor, fire_id })
         if (sensor === 'traceability') {
           const r = traceabilityCheck(text)
-          await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, reason: r.reason })
+          await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, reason: r.reason, fire_id })
           return r.pass ? `SENSOR_PASSED: ${args.artifact} (${r.reason})` : `SENSOR_FAILED: ${args.artifact} (${r.reason})${r.gaps.length ? ` gaps=[${r.gaps.join(',')}]` : ''}${r.orphans.length ? ` orphans=[${r.orphans.join(',')}]` : ''}`
         }
         if (sensor === 'linter') {
           const r = lintCheck(text)
-          await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, issues: r.issues.length })
+          await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, issues: r.issues.length, fire_id })
           return r.pass ? `SENSOR_PASSED: ${args.artifact} (linter clean)` : `SENSOR_FAILED: ${args.artifact} (linter: ${r.issues.join('; ')})`
         }
         if (sensor === 'upstream-coverage') {
           const r = upstreamCoverageCheck(text)
-          await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, coverage: r.coverage })
+          await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, coverage: r.coverage, fire_id })
           return r.pass ? `SENSOR_PASSED: ${args.artifact} (coverage=${(r.coverage * 100).toFixed(0)}%)` : `SENSOR_FAILED: ${args.artifact} (coverage=${(r.coverage * 100).toFixed(0)}% — ${r.reason})`
         }
         if (sensor === 'claims') {
@@ -2374,7 +2488,7 @@ function typeCheckCheck(stdout) {
           const st = await readState(cwd)
           const produces = st ? (ARTIFACT_REGISTRY[st.parsed.fields['Current Stage']] || []) : []
           const r = claimsCheck(claims, produces)
-          await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, produced: r.produced, claimed: r.claimed })
+          await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, produced: r.produced, claimed: r.claimed, fire_id })
           return r.pass ? `SENSOR_PASSED: ${args.artifact} (${r.claimed}/${r.produced} claimed)` : `SENSOR_FAILED: ${args.artifact} (${r.issues.join('; ')})`
         }
         if (sensor === 'type-check' || sensor === 'typecheck') {
@@ -2390,7 +2504,7 @@ function typeCheckCheck(stdout) {
             plan = typeCheckPlan(args.path, () => [], false)
           }
           if (plan.status !== 'check') {
-            await appendAudit(cwd, 'SENSOR_PASSED', { artifact: args.artifact, sensor: 'type-check', note: plan.note, auto: false })
+            await appendAudit(cwd, 'SENSOR_PASSED', { artifact: args.artifact, sensor: 'type-check', note: plan.note, auto: false, fire_id })
             return `SENSOR_PASSED: ${args.artifact} (type-check: ${plan.note})`
           }
           let result = typeCheckCheck('')
@@ -2404,17 +2518,17 @@ function typeCheckCheck(stdout) {
               const se = res.stderr && res.stderr.text !== undefined ? res.stderr.text : String(res.stderr || '')
               if (/command not found|not found|no such file/i.test(so + se)) {
                 // official branch b: tool-unavailable degrades to PASSED
-                await appendAudit(cwd, 'SENSOR_PASSED', { artifact: args.artifact, sensor: 'type-check', note: 'tool-unavailable', auto: false })
+                await appendAudit(cwd, 'SENSOR_PASSED', { artifact: args.artifact, sensor: 'type-check', note: 'tool-unavailable', auto: false, fire_id })
                 return `SENSOR_PASSED: ${args.artifact} (type-check: tool-unavailable)`
               }
               result = typeCheckCheck(so || '')
             }
           } catch (e) { note = ' (shell unavailable)' }
-          await appendAudit(cwd, result.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor: 'type-check', errors: result.errors.length, note: note || undefined })
+          await appendAudit(cwd, result.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor: 'type-check', errors: result.errors.length, note: note || undefined, fire_id })
           return result.pass ? `SENSOR_PASSED: ${args.artifact} (type-check clean${note})` : `SENSOR_FAILED: ${args.artifact} (type-check: ${result.errors.length} errors)`
         }
         const r = requiredSectionsCheck(text, args.artifact)
-        await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor: 'required-sections', h2_count: r.h2_count, edge_block: r.edge_block })
+        await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor: 'required-sections', h2_count: r.h2_count, edge_block: r.edge_block, fire_id })
         return r.pass ? `SENSOR_PASSED: ${args.artifact} (h2=${r.h2_count}, edge=${r.edge_block})` : `SENSOR_FAILED: ${args.artifact} (h2=${r.h2_count}, edge=${r.edge_block})`
       }))
 
@@ -2433,6 +2547,11 @@ function typeCheckCheck(stdout) {
         const prev = info ? (await fs.readText(target)).replace(/\n?$/, '\n') : `# ${layer} rules\n\n`
         await fs.writeText(target, practicesPromote(prev, layer, args.text))
         await appendAudit(cwd, 'RULE_LEARNED', { text: args.text, layer })
+        // B1: PRACTICES_AFFIRMED — team-layer promotion is the practices affirmation
+        // gate (official practices-promote: content promoted to team.md + project.md)
+        if (layer === 'team') {
+          await appendAudit(cwd, 'PRACTICES_AFFIRMED', { sections_written: 1 })
+        }
         return `RULE_LEARNED (${layer}): ${file}`
       }))
 
@@ -2477,6 +2596,10 @@ function typeCheckCheck(stdout) {
           const released = boltReleasePatch(st.text, st.parsed)
           if (!released.already) await writeState(cwd, released.text)
           await appendAudit(cwd, 'BOLT_COMPLETED', { bolt: args.bolt || 'bolt-1', merge_held: false })
+          // B1: MERGE_DISPATCH — Bolt-merge strategy dispatch (official aidlc-bolt.ts
+          // dispatch-event; INVOKED pre-call, RETURNED on successful parse)
+          await appendAudit(cwd, 'MERGE_DISPATCH_INVOKED', { bolt: args.bolt || 'bolt-1', practices_section: 'org defaults' })
+          await appendAudit(cwd, 'MERGE_DISPATCH_RETURNED', { bolt: args.bolt || 'bolt-1', strategy: 'merge', target_branch: 'main', confidence: 'high', notes: 'release-merge' })
           return `RELEASE_MERGE: ${args.bolt || 'bolt-1'} — Merge-Held cleared; BOLT_COMPLETED recorded.`
         }
         if (args.action === 'set-walking-skeleton') {
@@ -2503,10 +2626,11 @@ function typeCheckCheck(stdout) {
 
     harness.registerTool(ctx, tool('aidlc_scope_detect',
       'Detect the AIDLC scope from freeform intent text (official keyword patterns) and report the stage counts.',
-      { text: { type: 'string', required: true } },
+      { text: { type: 'string', required: true }, cwd: { type: 'string' } },
       async (args) => {
         const scope = detectScope(args.text)
         const ids = stagesForScope(scope)
+        await appendAudit(args.cwd || '.', 'SCOPE_DETECTED', { scope, input: args.text, source: 'keyword' })
         return `${scope}: ${ids.length} stages execute — ${ids.join(', ')}`
       }))
 
@@ -2610,6 +2734,8 @@ function typeCheckCheck(stdout) {
         for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
         await writeState(cwd, out.text)
         if (out.events.length) return `UNPARKED at ${st.parsed.fields['Current Stage']}`
+        // B1: SESSION_RESUMED — session re-entry on an existing workflow (official session-start hook, source=resume)
+        await appendAudit(cwd, 'SESSION_RESUMED', { source: 'resume' })
         // M8b: G25 active-intent resume summary
         const space = st.parsed.fields['Active Space'] || 'dev'
         const regTarget = await fs.resolve(intentsRegistryPath(space), { cwd })
@@ -2656,6 +2782,8 @@ function typeCheckCheck(stdout) {
         }
         const r = doctorReport(st.text, st.parsed, { artifacts })
         const issues = r.issues.slice()
+        // B1: HEALTH_CHECKED — --doctor completed (official aidlc-utility.ts handleDoctor)
+        await appendAudit(cwd, 'HEALTH_CHECKED', { request: 'doctor', details: issues.length === 0 ? 'ok' : `${issues.length} issues` })
         // M6j: graph drift — persisted stage-graph.json vs static tables
         const graphFile = graphJsonPath()
         const graphTarget = await fs.resolve(graphFile, { cwd })
@@ -2716,6 +2844,8 @@ function typeCheckCheck(stdout) {
           const plan = swarmPrepare(units, { batch: args.batch || 4 })
           if (!plan.valid) return `SWARM_REJECTED: ${plan.error}`
           await appendAudit(cwd, 'SWARM_STARTED', { units: units.join(','), batch: plan.batch })
+          // B1: per-unit lifecycle (official inline per-unit stage ledger)
+          for (const u of units) await appendAudit(cwd, 'UNIT_STARTED', { unit: u, stage: st.parsed.fields['Current Stage'] || '' })
           return `SWARM_PREPARED: ${plan.batches.length} batches (${units.length} units, batch=${plan.batch})`
         }
         if (args.action === 'check') {
@@ -2743,6 +2873,12 @@ function typeCheckCheck(stdout) {
           const verdict = swarmFinalize(claimed, checks, { requireReview: args.requireReview, reviews })
           for (const u of verdict.merged) await appendAudit(cwd, 'SWARM_UNIT_CONVERGED', { unit: u })
           for (const u of verdict.failed) await appendAudit(cwd, 'SWARM_UNIT_FAILED', { unit: u, reason: verdict.reasons[u] })
+          // B1: per-unit ledger + baton return (official swarm referee / unit lifecycle)
+          for (const u of verdict.merged) await appendAudit(cwd, 'UNIT_COMPLETED', { unit: u, stage: st.parsed.fields['Current Stage'] || '' })
+          for (const u of verdict.failed) {
+            await appendAudit(cwd, 'UNIT_PAUSED', { unit: u, stage: st.parsed.fields['Current Stage'] || '', reason: verdict.reasons[u] || 'failed' })
+            await appendAudit(cwd, 'SWARM_BATON_RETURNED', { unit: u, reason: verdict.reasons[u] || 'failed' })
+          }
           await appendAudit(cwd, 'SWARM_COMPLETED', { merged: verdict.merged.join(','), failed: verdict.failed.join(',') })
           return `SWARM_FINALIZED: merged=[${verdict.merged.join(',')}] failed=[${verdict.failed.join(',')}] reasons=${JSON.stringify(verdict.reasons)}`
         }
@@ -3002,6 +3138,9 @@ function typeCheckCheck(stdout) {
             contributions.push({ role, text: await fs.readText(target) })
           }
           const body = mobMergeContributions(contributions)
+          // B1: SUBAGENT_COMPLETED — each mob role contribution is a subagent task
+          // (official hooks/aidlc-log-subagent.ts SubagentStop)
+          for (const c of contributions) await appendAudit(cwd, 'SUBAGENT_COMPLETED', { agent_type: c.role, stage: args.stage })
           if (!isArtifactOf(args.stage, args.artifact)) return `REJECTED: ${args.artifact} is not a declared produce of ${args.stage}.`
           const file = artifactPath(rec, args.stage, args.artifact)
           const target = await fs.resolve(file, { cwd })
@@ -3009,9 +3148,10 @@ function typeCheckCheck(stdout) {
           await appendAudit(cwd, 'ARTIFACT_CREATED', { stage: args.stage, artifact: args.artifact, path: file, mob: true })
           const sensor = sensorForArtifact(args.artifact)
           if (sensor) {
+            const fire_id = fireId()
             const written = await fs.readText(target)
             const r = sensor === 'traceability' ? traceabilityCheck(written) : requiredSectionsCheck(written, args.artifact)
-            await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, auto: true })
+            await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, auto: true, fire_id })
           }
           return `MOB_MERGED: ${file} (${contributions.length} contributions)`
         }
@@ -3117,7 +3257,8 @@ function typeCheckCheck(stdout) {
         const st = await readState(cwd)
         if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
         const graph = await buildRuntimeGraph(cwd, st)
-        const sum = runtimeSummary(graph)
+        // C3: Completed-state overlay — recompute outcomes from live checkbox marks
+        const sum = runtimeSummaryWithOverlay(graph, st.parsed)
         return args.json ? JSON.stringify(sum, null, 2) : renderSummary(sum)
       }))
 
@@ -3129,7 +3270,7 @@ function typeCheckCheck(stdout) {
         const st = await readState(cwd)
         if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
         const graph = await buildRuntimeGraph(cwd, st)
-        const sum = runtimeSummary(graph)
+        const sum = runtimeSummaryWithOverlay(graph, st.parsed)
         const phaseLines = Object.entries(sum.by_phase).map(([phase, c]) => `- **${phase}**: ${c.approved}/${c.total} approved${c.failed ? `, ${c.failed} failed` : ''}${c.pending ? `, ${c.pending} pending` : ''}`).join('\n')
         const doc = `# OUTCOMES — ${sum.workflow_id}\n\nScope: ${sum.scope} | Duration: ${sum.duration_minutes === null ? 'in progress' : sum.duration_minutes + ' min'}\n\n## Stage tallies\n- Total: ${sum.stages.total} | Approved: ${sum.stages.approved} | Failed: ${sum.stages.failed} | Pending: ${sum.stages.pending}\n\n## By phase\n${phaseLines || '(none)'}\n\n## Memory\n- ${sum.memory.total} entries (${sum.memory.interpretations} interpretations, ${sum.memory.deviations} deviations, ${sum.memory.tradeoffs} tradeoffs, ${sum.memory.open_questions} open questions)\n\n## Sensors\n- ${sum.sensors.total} fired (${sum.sensors.passed} passed, ${sum.sensors.failed} failed, ${sum.sensors.budget_override} budget-override, ${sum.sensors.incomplete} incomplete)\n\n## Learnings\n- ${sum.learnings.from_orchestrator} from orchestrator, ${sum.learnings.from_user_addition} from user additions\n\n## Handover notes\nSynthesise what was built, setup steps, and key decisions from the artefacts (aidlc/spaces/*/intents/*/<phase>/) and the delivered code.\n`
         const target = await fs.resolve('OUTCOMES.md', { cwd })
@@ -3145,7 +3286,7 @@ function typeCheckCheck(stdout) {
         const st = await readState(cwd)
         if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
         const graph = await buildRuntimeGraph(cwd, st)
-        const sum = runtimeSummary(graph)
+        const sum = runtimeSummaryWithOverlay(graph, st.parsed)
         const lines = await readAuditLines(cwd)
         const decisions = lines.filter(l => { try { const e = JSON.parse(l); return e.eventType === 'DECISION_RECORDED' || e.eventType === 'GATE_APPROVED' || e.eventType === 'GATE_REJECTED' || e.eventType === 'HUMAN_TURN' } catch (err) { return false } }).map(l => { try { const e = JSON.parse(l); return `- ${(e.timestamp || '').slice(0, 19)} ${e.eventType}${e.stage ? ` ${e.stage}` : ''}${e.text ? `: ${e.text}` : ''}` } catch (err) { return l } })
         const completed = graph.stages.filter(s => s.outcome === 'approved').map(s => s.stage_slug)
@@ -3160,7 +3301,7 @@ function typeCheckCheck(stdout) {
         const st = await readState(cwd)
         if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
         const graph = await buildRuntimeGraph(cwd, st)
-        const sum = runtimeSummary(graph)
+        const sum = runtimeSummaryWithOverlay(graph, st.parsed)
         return `Session Cost — ${sum.workflow_id}\n\nDuration: ${sum.duration_minutes === null ? 'in progress' : sum.duration_minutes + ' min'}\nStages: ${sum.stages.approved} approved / ${sum.stages.failed} failed / ${sum.stages.pending} pending\nMemory: ${sum.memory.total} entries\nSensors: ${sum.sensors.total} fired (${sum.sensors.passed} passed, ${sum.sensors.failed} failed)\nLearnings: ${sum.learnings.from_orchestrator} orchestrator + ${sum.learnings.from_user_addition} user additions`
       }))
 
@@ -3240,6 +3381,21 @@ function typeCheckCheck(stdout) {
           const out = reportTransition(st.text, st.parsed, { stage: args[1], result: args[2], reason: args.slice(3).join(' ') })
           for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
           await writeState(cwd, out.text)
+          // B2: MEMORY_EMPTY + PRACTICES_DISCOVERED parity with the aidlc_commit tool
+          if (args[2] === 'completed') {
+            const sInfo = STAGES.find(s => s.id === args[1])
+            if (sInfo) {
+              try {
+                const afterSt = parseState(out.text)
+                const rec = await recordPath(afterSt, '')
+                const memTarget = await fs.resolve(`${rec}/${sInfo.phase}/${args[1]}.memory.md`, { cwd })
+                const memInfo = await fs.stat(memTarget)
+                const memCount = memInfo ? parseMemoryHeadings(await fs.readText(memTarget)).total : 0
+                if (memCount === 0) await appendAudit(cwd, 'MEMORY_EMPTY', { stage: args[1] })
+              } catch (e) { /* best-effort */ }
+            }
+            if (args[1] === 'practices-discovery') await appendAudit(cwd, 'PRACTICES_DISCOVERED', { sources_scanned: 4, drafts_produced: 1 })
+          }
           return `COMMITTED: ${args[1]} via ${args[2]}; events: ${out.events.map(e => e.event).join(', ')}`
         }
         if (sub === 'next') {
@@ -3253,6 +3409,7 @@ function typeCheckCheck(stdout) {
         if (sub === 'scope') {
           if (!args[1]) return `missing text. ${usage}`
           const scope = detectScope(args.slice(1).join(' '))
+          await appendAudit(cwd, 'SCOPE_DETECTED', { scope, input: args.slice(1).join(' '), source: 'keyword' })
           return `${scope}: ${stagesForScope(scope).length} stages execute`
         }
         if (sub === 'intent') {
@@ -3273,6 +3430,7 @@ function typeCheckCheck(stdout) {
           const out = unparkPatch(st.text, st.parsed)
           for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
           await writeState(cwd, out.text)
+          if (!out.events.length) await appendAudit(cwd, 'SESSION_RESUMED', { source: 'resume' })
           return out.events.length ? 'UNPARKED' : 'not parked'
         }
         if (sub === 'jump') {

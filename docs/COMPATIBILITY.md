@@ -90,6 +90,16 @@
 45. **runtime-graph 深化**：✅ A 级落地（A2）——`runtimeStageRow`/`runtimeGraphFull` 输出官方 RuntimeStage 形状（stage_slug/started_at/completed_at/agent/memory_path/memory_entries/memory_breakdown/sensor_firings/outcome/learnings_captured，outcome 三态 approved/failed/pending）；memory 日记按阶段独立文件 `<record>/<phase>/<stage>.memory.md`，`parseMemoryHeadings` 按 §13 四标题计数（跳过引用/注释/围栏）；`fireId` 8-hex 关联码。
 46. **runtime summary 三件套**：✅ A 级落地（A1）——`aidlc_summary`（`aidlc-runtime.ts summary --json` 等价：stages/by_phase/memory/sensors/learnings + duration_minutes，含 renderSummary 官方格式）、`aidlc_outcomes`（工作区根 OUTCOMES.md 交接文档，不改状态不发射审计）、`aidlc_replay`（审计叙事回放）、`aidlc_session_cost`（只读成本视图）——对应官方 outcomes-pack/replay/session-cost 三个 skill。
 47. **type-check sensor**：✅ A 级落地（A3）——第 6 个传感器：tsconfig 向上探测（`findTsconfig`）+ `tsc --noEmit --pretty false` 输出解析（`{pass, errors[{file,line,column,message}]}` 官方锁定形状）；无 tsconfig / 工具不可用降级 PASSED（official branches b/e，note=no-tsconfig-found / tool-unavailable）。
+48. **初始化事件链**：✅ B 级落地——`aidlc_intent_create` 按官方 handleInit 语义发射 WORKSPACE_SCAFFOLDED / WORKSPACE_SCANNED / WORKSPACE_INITIALISED（fire in addition to STAGE_COMPLETED）+ SESSION_STARTED（source=startup）+ PHASE_STARTED（initialization）+ PHASE_SKIPPED（per-phase scope eval：scope 无该相位任何 EXECUTE 阶段时）。
+49. **相位边界事件**：✅ B 级落地——`aidlc_next` 跨相位时发射 PHASE_COMPLETED（from/to）+ PHASE_STARTED（stage_count=scope 内阶段数）；`aidlc_jump execute` 已含 PHASE_COMPLETED/PHASE_VERIFIED/PHASE_STARTED（官方 aidlc-state.ts advance/jump 语义）。
+50. **会话/导航事件**：✅ B 级落地——`aidlc_scope_detect` 与 `/aidlc scope` 发射 SCOPE_DETECTED（Detected scope/Input text/Source=keyword）；`aidlc_resume` 非 parked 续接时发射 SESSION_RESUMED（source=resume）。
+51. **MEMORY_EMPTY**：✅ B 级落地——`aidlc_commit` completed 后检查该阶段 memory 日记 `<rec>/<phase>/<stage>.memory.md`，§13 四标题下零条目即发射 MEMORY_EMPTY（官方 aidlc-runtime.ts compile 发射条件：approved 且 memory_entries === 0）；工具与 `/aidlc commit` 双路径一致。
+52. **单元生命周期事件**：✅ B 级落地——`aidlc_swarm prepare` 对每 unit 发射 UNIT_STARTED；`finalize` merged → UNIT_COMPLETED、failed → UNIT_PAUSED（reason）+ SWARM_BATON_RETURNED（官方 swarm referee baton 行）。
+53. **practices 事件**：✅ B 级落地——`aidlc_commit` 完成 practices-discovery 时发射 PRACTICES_DISCOVERED（sources_scanned/drafts_produced）；`aidlc_learnings promote team` 发射 PRACTICES_AFFIRMED（官方 practices-promote 认可门）。
+54. **子代理完成事件**：✅ B 级落地——`aidlc_mob merge` 对每个角色贡献发射 SUBAGENT_COMPLETED（agent_type=role），对齐官方 hooks/aidlc-log-subagent.ts。
+55. **健康/护栏/派发事件**：✅ B 级落地——`aidlc_doctor` 完成时发射 HEALTH_CHECKED（request/details）；`aidlc_route` 解析规则束时发射 GUARDRAIL_LOADED（scope/path/rule_count）；`aidlc_bolt release-merge` 发射 MERGE_DISPATCH_INVOKED + MERGE_DISPATCH_RETURNED 成对（官方 dispatch-event 括号语义）。
+56. **fire_id 关联码**：✅ C 级落地（C4）——`aidlc_sensor` 与 `aidlc_artifact` 自动传感器按官方"按 Fire id 配对"语义：SENSOR_FIRED 生成 8-hex `fire_id`，SENSOR_PASSED/FAILED 回显同一码；runtime-graph sensor_firings 填充回退 `fireId()`。
+57. **completed-state overlay**：✅ C 级落地（C3）——`completedStateOverlay(parsed)`（Status=Completed 时 [x]→approved、非 SKIP 标记→pending、[S]→排除）+ `runtimeSummaryWithOverlay(graph, parsed)`（覆盖单实例行 outcome + 补入从未开始的 EXECUTE 行 + duration 保持 graph 最新 completed_at）；`aidlc_summary`/`outcomes`/`replay`/`session_cost` 全部接入。`memoryEmptyStages` 提供 MEMORY_EMPTY 检查的引擎侧判定。
 
 ## 5. 升级路径
 

@@ -1977,4 +1977,70 @@ export function typeCheckCheck(stdout) {
   }
   return { pass: errors.length === 0, errors }
 }
+
+// ==== C3: completed-state overlay (official completedStateOverlay) ─────────────
+//
+// When Status === "Completed", stage outcomes are recomputed from the live
+// checkbox marks instead of the compiled graph: [x] -> approved, any other
+// non-skipped mark -> pending, [S] (SKIP suffix) -> excluded. Returns null when
+// the workflow is not Completed (no overlay applies).
+
+/** Map stage-slug -> 'approved' | 'pending' for a Completed workflow, or null. */
+export function completedStateOverlay(parsed) {
+  if (!parsed || parsed.fields['Status'] !== 'Completed') return null
+  const outcomes = {}
+  for (const [slug, mark] of Object.entries(parsed.checkboxes || {})) {
+    if (mark === 'x') outcomes[slug] = 'approved'
+    else if (mark === 'S') continue // SKIP suffix — excluded entirely
+    else outcomes[slug] = 'pending'
+  }
+  return outcomes
+}
+
+/**
+ * runtimeSummary over a graph with the Completed-state overlay applied:
+ * - rows present in both graph and overlay: outcome replaced (single-instance rows only)
+ * - overlay slugs missing from the graph (never started): counted into the totals
+ * duration still derives from the graph's latest completed_at.
+ */
+export function runtimeSummaryWithOverlay(graph, parsed) {
+  const overlay = completedStateOverlay(parsed)
+  if (!overlay) return runtimeSummary(graph)
+  const g = graph || { workflow_id: '', scope: '', started_at: '', stages: [] }
+  const phaseOf = {}
+  for (const s of STAGES) phaseOf[s.id] = s.phase
+  const seen = new Set()
+  const rows = []
+  for (const s of g.stages || []) {
+    seen.add(s.stage_slug)
+    const hasInstances = (s.instances && s.instances.length) || 0 > 0
+    const o = overlay[s.stage_slug]
+    rows.push(o && !hasInstances ? { ...s, outcome: o } : s)
+  }
+  for (const [slug, outcome] of Object.entries(overlay)) {
+    if (seen.has(slug)) continue
+    rows.push({
+      stage_slug: slug,
+      started_at: null,
+      completed_at: null,
+      agent: null,
+      memory_path: null,
+      memory_entries: null,
+      memory_breakdown: null,
+      sensor_firings: [],
+      outcome,
+      learnings_captured: outcome === 'approved' ? { from_orchestrator: 0, from_user_addition: 0 } : null,
+    })
+  }
+  return runtimeSummary({ ...g, stages: rows })
+}
+
+/** Stage slugs that are [x] approved yet have zero memory entries (official MEMORY_EMPTY emission condition). */
+export function memoryEmptyStages(parsed, memoryEntriesByStage) {
+  const out = []
+  for (const s of STAGES) {
+    if (parsed.checkboxes[s.id] === 'x' && (memoryEntriesByStage[s.id] || 0) === 0) out.push(s.id)
+  }
+  return out
+}
 // ==== stateEngine end ====
