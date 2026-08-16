@@ -218,11 +218,14 @@ function auditEntry(text) {
         out = re.test(out) ? out.replace(re, `$1${value}`) : out
       }
       for (const [slug, mark] of Object.entries(patch.checkboxes || {})) {
-        const re = new RegExp(`(^- \\[.) ${slug} — )`, 'm')
+        const re = new RegExp(`^- \\[.\\] ${slug} — `, 'm')
         out = re.test(out) ? out.replace(re, `- [${mark}] ${slug} — `) : out
       }
+      for (const [name, value] of Object.entries(patch.phases || {})) {
+        replaceField(name, value)
+      }
       for (const [name, value] of Object.entries(patch)) {
-        if (name === 'checkboxes') continue
+        if (name === 'checkboxes' || name === 'phases') continue
         replaceField(name, value)
       }
       replaceField('Revision Count', String((parsed.fields['Revision Count'] ? parseInt(parsed.fields['Revision Count'], 10) : 0) + (patch.bumpRevision === false ? 0 : 1)))
@@ -281,13 +284,15 @@ function auditEntry(text) {
         if (!st) return 'NO_STATE: run aidlc_intent_create first.'
         const idx = stageOrder(args.target)
         if (idx < 0) return `REJECTED: unknown stage ${args.target}.`
-        for (let i = 0; i < idx; i++) {
+        for (let i = 0; i < idx - 1; i++) {
           const mark = st.parsed.checkboxes[STAGES[i].id]
           if (mark !== 'x' && mark !== 'S') return `REJECTED: stage ${STAGES[i].id} is not complete ([${mark}]).`
         }
+        const prevMark = idx > 0 ? st.parsed.checkboxes[STAGES[idx - 1].id] : null
+        if (idx > 0 && prevMark === ' ') return `REJECTED: stage ${STAGES[idx - 1].id} is not started ([ ]).`
         const target = STAGES[idx]
         const prev = idx > 0 ? STAGES[idx - 1] : null
-        if (prev && prev.phase !== target.phase && st.parsed.phases[phaseLabel(prev.phase)] !== 'Verified') {
+        if (prev && prev.phase !== target.phase && gateRequired(prev.phase).length > 0 && st.parsed.phases[phaseLabel(prev.phase)] !== 'Verified') {
           return `REJECTED: phase ${prev.phase} not Verified — run aidlc_gate_check first.`
         }
         const current = st.parsed.fields['Current Stage'] || (idx > 0 ? STAGES[idx - 1].id : 'none')
@@ -295,7 +300,8 @@ function auditEntry(text) {
         const next = STAGES[idx + 1] ? STAGES[idx + 1].id : 'none'
         const lifecycle = target.phase.toUpperCase()
         const completedCount = Object.values(st.parsed.checkboxes).filter(m => m === 'x' || m === 'S').length
-        const patch = { checkboxes: { [current]: 'x' }, currentStage: args.target, nextStage: next, lifecyclePhase: lifecycle, Completed: completedCount }
+        const phasePatch = prev && prev.phase !== target.phase ? { [phaseLabel(target.phase)]: 'Active' } : {}
+        const patch = { checkboxes: { [current]: prevMark === 'S' ? 'S' : 'x', [args.target]: '-' }, phases: phasePatch, 'Current Stage': args.target, 'Next Stage': next, 'Lifecycle Phase': lifecycle, Completed: completedCount }
         await writeState(cwd, updateStateText(st.text, st.parsed, patch))
         return `ADVANCED: ${current} [x] -> ${args.target} [-]. Next: ${next}.`
       }))

@@ -980,8 +980,8 @@ import('./scripts/aidlc-state.mjs').then(async m => {
   const fs = await import('node:fs/promises')
   const produced = await fs.readFile('aidlc-e2e/aidlc-state.md', 'utf8')
   const expected = m.defaultState({ project: 'E2E Demo', projectType: 'Greenfield', scope: 'mvp', cwd: process.cwd() + '/aidlc-e2e', space: 'dev', label: '260816-e2e' })
-  // compare modulo Project Root (cwd string) — normalize it
-  const norm = s => s.replace(/Project Root\*\*: .*/, 'Project Root**: <root>')
+  // compare modulo Project Root and timestamps (written at creation time)
+  const norm = s => s.replace(/Project Root\*\*: .*/, 'Project Root**: <root>').replace(/Start Date\*\*: .*/, 'Start Date**: <ts>').replace(/Last Updated\*\*: .*/, 'Last Updated**: <ts>')
   if (norm(produced) === norm(expected)) { console.log('STATE_MATCH') } else { console.error('STATE_MISMATCH'); process.exit(1) }
 })"
 ```
@@ -1361,3 +1361,16 @@ git add docs/VERIFICATION.md docs/COMPATIBILITY.md && git commit -m "docs: verif
 - **占位符**：无 TBD/TODO；vendored 内容用精确 cp 命令 + 文件清单，非占位。
 - **类型一致性**：`stageOf`/`phaseLabel`/`stageOrder`/`gateRequired`/`defaultState`/`parseState`/`auditEntry` 在 Task 2 定义、Task 7 同签名使用；工具名 `aidlc_intent_create` 等贯穿 Task 4 persona、Task 7 注册、Task 8/10 调用一致。
 - **已知依赖**：Task 7 `aidlc_next` 的 `[S]` 跳过标记与条件阶段跳过流程依赖 conductor（persona/skill 规则）与 `aidlc_audit` 协作，已在 Task 10 Step 3 说明 v1 简化方式。
+
+## 执行勘误（2026-08-16 内联执行时记录）
+
+1. **fs cwd 解析**：`fs.resolve(path, { cwd })` 的相对 cwd 相对 **home** 解析（非会话工作区）；工具调用必须传绝对 cwd（如 `/Users/yutianguo/Documents/working/deepseek-harness/aidlc-e2e`）。
+2. **aidlc_next 校验修正**（pkg-3→pkg-7 系列）：
+   - 校验目标前 `idx-1` 个 stage 完成（而非 `idx`），当前 `[-]` stage 是本次推进要完成的；
+   - 目标前一个 stage 须已开始（非 `[ ]`）；
+   - patch 须同时把当前 stage 置 `[x]`、目标 stage 置 `[-]`；
+   - patch 字段名必须与状态文件一致（`Current Stage`/`Next Stage`/`Lifecycle Phase`，非 camelCase）；
+   - checkbox 替换正则须含 `\]`（`^- \[.\] <slug> — `）；
+   - 门禁仅对带门禁的阶段生效（Initialization→Ideation 无门禁）：`gateRequired(prev.phase).length > 0`；
+   - 跨阶段时新阶段置 Active（patch.phases）。
+3. **状态对比归一化**：`Start Date`/`Last Updated` 为生成时刻写入，对比脚本须归一化时间戳。
