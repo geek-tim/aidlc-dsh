@@ -1656,7 +1656,83 @@ export function codekbIndexable(name) {
   return /\.(ts|tsx|js|jsx|mjs|cjs|py|java|go|rs|rb|php|cs|c|h|cpp|kt|swift|md|json|yaml|yml|toml|xml|sh|sql|tf|vue|svelte)$/i.test(name)
 }
 
-// ==== M8d: state fork / merge ====
+// ==== D4: MCP bridge — config parse + JSON-RPC frame helpers ==================
+
+/** <workspace>/aidlc/mcp.json — MCP server manifest: {servers: [{name, command, args, env}]}. */
+export function mcpConfigPath() { return 'aidlc/mcp.json' }
+
+/** Parse the MCP server manifest. */
+export function parseMcpConfig(text) {
+  let obj = null
+  try { obj = JSON.parse(String(text || '')) } catch (e) { return { ok: false, error: `invalid mcp.json: ${e.message}` } }
+  if (!obj || !Array.isArray(obj.servers)) return { ok: false, error: 'mcp.json must have a servers array' }
+  const servers = obj.servers.map((s, i) => {
+    if (!s || typeof s.name !== 'string' || !/^[a-z0-9-]+$/.test(s.name || '')) return { error: `server[${i}] needs a kebab-case name` }
+    if (typeof s.command !== 'string' || !s.command) return { error: `server ${s.name} needs a command` }
+    return { name: s.name, command: s.command, args: Array.isArray(s.args) ? s.args : [], env: (s.env && typeof s.env === 'object') ? s.env : {} }
+  })
+  const bad = servers.filter(x => x.error)
+  if (bad.length) return { ok: false, error: bad.map(x => x.error).join('; ') }
+  const names = new Set()
+  for (const sv of servers) {
+    if (names.has(sv.name)) return { ok: false, error: `duplicate server name ${sv.name}` }
+    names.add(sv.name)
+  }
+  return { ok: true, servers }
+}
+
+/** Next JSON-RPC id (monotonic per process). */
+export function mcpNextId() {
+  const n = (typeof globalThis.__aidlcMcpId === 'number' ? globalThis.__aidlcMcpId : 0) + 1
+  try { globalThis.__aidlcMcpId = n } catch (e) { /* frozen */ }
+  return n
+}
+
+/** One JSON-RPC request frame (MCP stdio: single line, \n-delimited). */
+export function mcpRequest(method, params, id) {
+  const req = { jsonrpc: '2.0', id: typeof id === 'number' ? id : mcpNextId() }
+  if (method) req.method = method
+  if (params !== undefined) req.params = params
+  return JSON.stringify(req) + '\n'
+}
+
+/** One JSON-RPC notification frame (no id). */
+export function mcpNotify(method, params) {
+  const req = { jsonrpc: '2.0', method }
+  if (params !== undefined) req.params = params
+  return JSON.stringify(req) + '\n'
+}
+
+/** Parse a server response line; returns {ok, result?, error?} with id checks deferred to caller. */
+export function mcpParseLine(line) {
+  let msg = null
+  try { msg = JSON.parse(String(line || '')) } catch (e) { return { ok: false, error: `invalid JSON line: ${String(line).slice(0, 120)}` } }
+  if (!msg || typeof msg !== 'object') return { ok: false, error: 'non-object message' }
+  if (msg.error) return { ok: false, error: String((msg.error.message) || JSON.stringify(msg.error)), code: msg.error.code, id: msg.id }
+  if (msg.id === undefined) return { ok: true, notification: true, method: msg.method || '', params: msg.params }
+  return { ok: true, result: msg.result, id: msg.id }
+}
+
+/** Map an MCP tool schema to a DSH ToolDefinition parameters object. */
+export function mcpToolParams(inputSchema) {
+  const s = (inputSchema && typeof inputSchema === 'object') ? inputSchema : {}
+  const props = {}
+  const required = Array.isArray(s.required) ? s.required : []
+  const mapType = (t) => {
+    if (Array.isArray(t)) return 'string'
+    if (t === 'string') return 'string'
+    if (t === 'number' || t === 'integer') return 'number'
+    if (t === 'boolean') return 'boolean'
+    if (t === 'object') return 'object'
+    return 'string'
+  }
+  for (const [name, def] of Object.entries(s.properties || {})) {
+    props[name] = { type: mapType(def && def.type), required: required.includes(name), description: (def && def.description) || '' }
+  }
+  return props
+}
+
+// ==== M8d: state fork / merge ====// ==== M8d: state fork / merge ====
 
 export function forkStatePatch(text, parsed, label) {
   const ts = new Date().toISOString()

@@ -111,6 +111,8 @@
 
 66. **codekb 工作区目录链接**：✅ D 级落地（D3）——`aidlc_codekb link <repo> <dir>` 把工作区指定目录链接为知识库源（`<space>/codekb/<repo>/link.json`：source/depth/linked_at）；`index` 无 files 时递归扫描链接目录（`codekbSkipDir` 跳过 .git/node_modules/dist 等、默认 depth 3、`codekbIndexable` 限定源码/文档/清单扩展名）；`query` 命中附 `[read: <path>]` 真实可读源路径；`unlink` 断链保留索引；`repos` 汇总全部已链接仓库（含条目数、链接日期），供 2.1 reverse-engineering 阶段"意图需要访问哪些仓库"决策。e2e 已验证：link→index（3 条目）→query（真实路径）→repos 全链路。
 
+67. **MCP 桥接（零依赖 stdio 客户端）**：✅ D 级落地（D4）——`aidlc_mcp configure|connect|call|status|disconnect`：configure 读取 `aidlc/mcp.json` 服务器清单（`parseMcpConfig`：name/command/args/env、kebab-case 校验、重名拒绝）；connect 经 `ctx.subprocess.spawn` 双工通道（stdin Writable/stdout Readable/terminate）启动每台 stdio 服务器，JSON-RPC 2.0 单行分帧（`mcpParseLine`），握手 initialize（protocolVersion 2024-11-05）→ notifications/initialized → tools/list（`mcpNextId`/`mcpRequest`/`mcpNotify`），并将每个远端工具以 `aidlc_mcp_<server>_<tool>` 注册进本 AIDLC 会话作用域（`harness.defineTool` 标记 + `ctx.tools.register`，会话级隔离、其他会话不可见），调用即 tools/call 参数透传（`mcpToolParams` 映射 inputSchema）；status 列出连接与工具数；disconnect 终止子进程 + 注销全部桥工具。e2e 已验证全链路：configure（1 server）→ connect（MCP_CONNECTED 1/1、echo 2 tools、无 Failures）→ call echo/echo `{"text":"hi"}` → `echo: hi`、call echo/add `{"a":2,"b":3}` → `sum: 5` → 直接调用已注册工具（aidlc_mcp_echo_echo/add 生效）→ status（pid）→ disconnect（terminated，再调用报 unknown tool）。
+
 **事件层终态**：82 事件中 74 个有发射点（A 级 3 + B 级 33 + C 级 4 + D 级 7 + M1-M8 基线 27）；剩余 8 个为架构性不可行（SESSION_COMPACTED/SESSION_ENDED 无 DSH 会话钩子、REVIEWER_SCOPE_BLOCKED 无 per-unit reviewer 域、PLUGIN_SELECTION_CHANGED 无插件选择机制、SUMMARY_CONFIRMATION_RECORDED 无 consolidated-summary、RECOVERY_COMPLETED 无 compaction 确认、PRACTICES_OVERRIDE/SECTION_EMPTY 简化 practices 无回退路径）——仅文档化不实现。
 
 ## 5. 升级路径

@@ -527,7 +527,7 @@ check('depth guidance minimal', dg.depth === 'minimal' && dg.stage === 'requirem
 check('depth guidance fallback', depthGuidance('bogus', 'x').depth === 'standard')
 
 // ── A2: runtime summary / memory headings / deep graph ────────────────────────
-import { parseMemoryHeadings, fireId, runtimeStageRow, runtimeGraphFull, durationMinutes, runtimeSummary, renderSummary, findTsconfig, typeCheckPlan, typeCheckCheck, completedStateOverlay, runtimeSummaryWithOverlay, memoryEmptyStages, sensorBudgetExceeded, reusableArtifacts, parsePluginManifestJson, parsePluginContribution, pluginNamespaceViolations, composePlugins, parseCodekbLink, codekbReposSummary, codekbSkipDir, codekbIndexable } from './aidlc-state.mjs'
+import { parseMemoryHeadings, fireId, runtimeStageRow, runtimeGraphFull, durationMinutes, runtimeSummary, renderSummary, findTsconfig, typeCheckPlan, typeCheckCheck, completedStateOverlay, runtimeSummaryWithOverlay, memoryEmptyStages, sensorBudgetExceeded, reusableArtifacts, parsePluginManifestJson, parsePluginContribution, pluginNamespaceViolations, composePlugins, parseCodekbLink, codekbReposSummary, codekbSkipDir, codekbIndexable, parseMcpConfig, mcpRequest, mcpNotify, mcpParseLine, mcpToolParams } from './aidlc-state.mjs'
 
 const mem = parseMemoryHeadings('## Interpretations\n- note A\n\n## Deviations\n- dev B\n<!-- comment -->\n\n## Tradeoffs\n> quote only\n- trade C\n\n## Open questions\n- q D\n')
 check('memory headings counts', mem.interpretations === 1 && mem.deviations === 1 && mem.tradeoffs === 1 && mem.open_questions === 1 && mem.total === 4)
@@ -653,6 +653,18 @@ check('codekb link missing source', parseCodekbLink('{"repo":"r"}').ok === false
 check('codekb repos summary', JSON.stringify(codekbReposSummary([{ repo: 'app', source: 'src', entries: 5, linked_at: '2026-08-16T00:00:00Z' }])) === '["app -> src (5 entries, linked 2026-08-16)"]')
 check('codekb skip dirs', codekbSkipDir('node_modules') === true && codekbSkipDir('src') === false && codekbSkipDir('.git') === true)
 check('codekb indexable', codekbIndexable('a.ts') === true && codekbIndexable('a.png') === false && codekbIndexable('README.md') === true)
+
+// ── D4: MCP bridge helpers ─────────────────────────────────────────────────────
+const mcpOk = parseMcpConfig('{"servers":[{"name":"github","command":"npx","args":["-y","@modelcontextprotocol/server-github"],"env":{"TOKEN":"x"}}]}')
+check('mcp config ok', mcpOk.ok && mcpOk.servers.length === 1 && mcpOk.servers[0].name === 'github' && mcpOk.servers[0].args.length === 2)
+check('mcp config bad', parseMcpConfig('{}').ok === false && parseMcpConfig('{"servers":[{"name":"Bad_Name"}]}').ok === false)
+check('mcp config duplicate', parseMcpConfig('{"servers":[{"name":"a","command":"x"},{"name":"a","command":"y"}]}').ok === false)
+check('mcp request frame', mcpRequest('initialize', {p:1}, 7) === '{"jsonrpc":"2.0","id":7,"method":"initialize","params":{"p":1}}\n')
+check('mcp notify frame', mcpNotify('notifications/initialized') === '{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+check('mcp parse result', mcpParseLine('{"jsonrpc":"2.0","id":1,"result":{"ok":true}}').ok === true && mcpParseLine('{"jsonrpc":"2.0","id":1,"result":{"ok":true}}').result.ok === true)
+check('mcp parse error', mcpParseLine('{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"nope"}}').ok === false)
+check('mcp parse notification', mcpParseLine('{"jsonrpc":"2.0","method":"x"}').notification === true)
+check('mcp tool params', JSON.stringify(mcpToolParams({type:'object',properties:{a:{type:'string',description:'A'},b:{type:'number'}},required:['a']})) === '{"a":{"type":"string","required":true,"description":"A"},"b":{"type":"number","required":false,"description":""}}')
 
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)
