@@ -52,8 +52,8 @@ export const STAGES = [
 // vocabulary in Task 11). Paths are relative to <record>/<phase>/.
 export const GATE_ARTIFACTS = {
   ideation: ['intent-statement', 'scope-document', 'initiative-brief'],
-  inception: ['requirements', 'unit-of-work', 'bolt-plan', 'traceability'],
-  construction: ['test-results', 'quality-report', 'traceability'],
+  inception: ['requirements', 'unit-of-work', 'bolt-plan', 'traceability.json'],
+  construction: ['test-results', 'quality-report', 'traceability.json'],
 }
 
 export function stageOrder(stageId) {
@@ -121,7 +121,7 @@ export function defaultState({ project, projectType, scope, cwd, space, label, d
     lines.push(`### ${p.label.toUpperCase()} PHASE`)
     for (const s of STAGES.filter(x => x.phase === p.id)) {
       const exe = s.phase === 'operation' ? 'SKIP: phase not in v1 scope' : 'EXECUTE'
-      const mark = s.id === 'workspace-scaffold' ? '-' : ' '
+      const mark = s.phase === 'operation' ? 'S' : (s.id === 'workspace-scaffold' ? '-' : ' ')
       lines.push(`- [${mark}] ${s.id} — ${exe}`)
     }
   }

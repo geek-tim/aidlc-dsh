@@ -54,8 +54,8 @@ const STAGES = [
 // vocabulary in Task 11). Paths are relative to <record>/<phase>/.
 const GATE_ARTIFACTS = {
   ideation: ['intent-statement', 'scope-document', 'initiative-brief'],
-  inception: ['requirements', 'unit-of-work', 'bolt-plan', 'traceability'],
-  construction: ['test-results', 'quality-report', 'traceability'],
+  inception: ['requirements', 'unit-of-work', 'bolt-plan', 'traceability.json'],
+  construction: ['test-results', 'quality-report', 'traceability.json'],
 }
 
 function stageOrder(stageId) {
@@ -123,7 +123,7 @@ function defaultState({ project, projectType, scope, cwd, space, label, depth = 
     lines.push(`### ${p.label.toUpperCase()} PHASE`)
     for (const s of STAGES.filter(x => x.phase === p.id)) {
       const exe = s.phase === 'operation' ? 'SKIP: phase not in v1 scope' : 'EXECUTE'
-      const mark = s.id === 'workspace-scaffold' ? '-' : ' '
+      const mark = s.phase === 'operation' ? 'S' : (s.id === 'workspace-scaffold' ? '-' : ' ')
       lines.push(`- [${mark}] ${s.id} — ${exe}`)
     }
   }
@@ -271,7 +271,12 @@ function auditEntry(text) {
           if (!info || info.type !== 'file') missing.push(artifact)
         }
         return missing.length === 0
-          ? `GATE_PASS: ${args.phase} — all ${required.length} artifacts present.`
+          ? (await (async () => {
+              await appendAudit(cwd, `PHASE_VERIFIED ${args.phase} pass`)
+              const patch = { phases: { [phaseLabel(args.phase)]: 'Verified' } }
+              await writeState(cwd, updateStateText(st.text, st.parsed, patch))
+              return `GATE_PASS: ${args.phase} — all ${required.length} artifacts present. Phase marked Verified.`
+            })())
           : `GATE_FAIL: ${args.phase} — missing: ${missing.join(', ')}`
       }))
 
@@ -296,7 +301,8 @@ function auditEntry(text) {
           return `REJECTED: phase ${prev.phase} not Verified — run aidlc_gate_check first.`
         }
         const current = st.parsed.fields['Current Stage'] || (idx > 0 ? STAGES[idx - 1].id : 'none')
-        await appendAudit(cwd, `STAGE_ADVANCE ${current} -> ${args.target}`)
+        await appendAudit(cwd, `STAGE_COMPLETED ${current}`)
+        await appendAudit(cwd, `STAGE_STARTED ${args.target}`)
         const next = STAGES[idx + 1] ? STAGES[idx + 1].id : 'none'
         const lifecycle = target.phase.toUpperCase()
         const completedCount = Object.values(st.parsed.checkboxes).filter(m => m === 'x' || m === 'S').length
