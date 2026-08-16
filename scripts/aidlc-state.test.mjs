@@ -527,7 +527,7 @@ check('depth guidance minimal', dg.depth === 'minimal' && dg.stage === 'requirem
 check('depth guidance fallback', depthGuidance('bogus', 'x').depth === 'standard')
 
 // ── A2: runtime summary / memory headings / deep graph ────────────────────────
-import { parseMemoryHeadings, fireId, runtimeStageRow, runtimeGraphFull, durationMinutes, runtimeSummary, renderSummary, findTsconfig, typeCheckPlan, typeCheckCheck, completedStateOverlay, runtimeSummaryWithOverlay, memoryEmptyStages, sensorBudgetExceeded, reusableArtifacts } from './aidlc-state.mjs'
+import { parseMemoryHeadings, fireId, runtimeStageRow, runtimeGraphFull, durationMinutes, runtimeSummary, renderSummary, findTsconfig, typeCheckPlan, typeCheckCheck, completedStateOverlay, runtimeSummaryWithOverlay, memoryEmptyStages, sensorBudgetExceeded, reusableArtifacts, parsePluginManifestJson, parsePluginContribution, pluginNamespaceViolations, composePlugins } from './aidlc-state.mjs'
 
 const mem = parseMemoryHeadings('## Interpretations\n- note A\n\n## Deviations\n- dev B\n<!-- comment -->\n\n## Tradeoffs\n> quote only\n- trade C\n\n## Open questions\n- q D\n')
 check('memory headings counts', mem.interpretations === 1 && mem.deviations === 1 && mem.tradeoffs === 1 && mem.open_questions === 1 && mem.total === 4)
@@ -594,6 +594,54 @@ check('sensor budget over cap', sensorBudgetExceeded(big).exceeded === true && s
 check('sensor budget custom cap', sensorBudgetExceeded('a\nb\nc', 2).exceeded === true)
 check('reusable artifacts filters existing', JSON.stringify(reusableArtifacts('intent-capture', ['intent-statement', 'stakeholder-map', 'unrelated'])) === '["intent-statement","stakeholder-map"]')
 check('reusable artifacts none', reusableArtifacts('intent-capture', []).length === 0)
+
+// ── D2: G23 official plugin mechanism (v2.3.0 format parity) ───────────────────
+const manifestJson = JSON.stringify({ name: 'test-pro', version: '0.1.0', description: 'testing plugin', author: { name: 'AWS AIDLC' }, dependencies: ['core'], aidlc: { contributes: { stages: 'stages/', overlays: 'contributions/', sensors: 'sensors/', tools: 'tools/' } } })
+const mj = parsePluginManifestJson(manifestJson)
+check('plugin manifest json ok', mj.ok && mj.name === 'test-pro' && mj.dependencies[0] === 'core')
+check('plugin manifest contributes defaults', mj.contributes.overlays === 'contributions/' && mj.contributes.agents === 'agents/')
+check('plugin manifest rejects core name', parsePluginManifestJson('{"name":"core","version":"1.0.0"}').ok === false)
+check('plugin manifest rejects bad semver', parsePluginManifestJson('{"name":"x","version":"nope"}').ok === false)
+const contribText = `---
+target: build-and-test
+bundle: test-pro
+adds:
+  produces:
+    - test-pro-regression-suite
+  sensors:
+    - coverage-threshold
+  required_sections:
+    - "Branch Coverage"
+fragments:
+  - anchor: after-step:9
+    order: 100
+---
+
+## fragment: after-step:9
+
+### Step 9a (test-pro): Branch enrichment
+`
+const pc = parsePluginContribution(contribText)
+check('plugin contribution parsed', pc.ok && pc.target === 'build-and-test' && pc.bundle === 'test-pro')
+check('plugin contribution adds', JSON.stringify(pc.adds.produces) === '["test-pro-regression-suite"]' && pc.adds.sensors[0] === 'coverage-threshold')
+check('plugin contribution body fragment', pc.body_fragments.length === 1 && pc.body_fragments[0].anchor === 'after-step:9' && pc.body_fragments[0].body.includes('Step 9a'))
+check('plugin contribution missing target', parsePluginContribution('---\nbundle: x\n---\n').ok === false)
+check('namespace violation detected', pluginNamespaceViolations('test-pro', { produces: ['bad-name'] }).length === 1)
+check('namespace core- reserved', pluginNamespaceViolations('test-pro', { produces: ['core-stuff'] })[0].includes('reserved'))
+check('namespace clean', pluginNamespaceViolations('test-pro', { produces: ['test-pro-x'] }).length === 0)
+const pluginA = { name: 'test-pro', version: '0.1.0', manifest: { name: 'test-pro', dependencies: ['core'] }, stages: [{ slug: 'test-pro-integration', phase: 'construction', number: '3.85', bundle: 'test-pro', name: 'Integration', produces: ['test-pro-plan'] }], sensors: ['test-pro-coverage'], contributions: [{ target: 'build-and-test', bundle: 'test-pro', adds: { produces: ['test-pro-regression-suite'], sensors: ['coverage-threshold'] }, fragments: [{ anchor: 'after-step:9', order: 100 }] }] }
+const cp = composePlugins([pluginA])
+check('compose ok + stage count 34', cp.ok && cp.stage_count === 34 && cp.new_stages.length === 1)
+check('compose merged contribution', cp.contributions['build-and-test'].adds.produces.includes('test-pro-regression-suite') && cp.contributions['build-and-test'].adds.sensors.includes('coverage-threshold'))
+check('compose fragment ordered', cp.contributions['build-and-test'].fragments[0].bundle === 'test-pro' && cp.contributions['build-and-test'].fragments[0].anchor === 'after-step:9')
+const badSlug = composePlugins([{ name: 'p1', manifest: { dependencies: ['core'] }, stages: [{ slug: 'code-generation', bundle: 'p1' }], contributions: [] }])
+check('compose slug collision with core fails', badSlug.ok === false && badSlug.errors.some(e => e.includes('collides with core')))
+const badDep = composePlugins([{ name: 'p1', manifest: { dependencies: ['missing-dep'] }, stages: [], contributions: [] }])
+check('compose dependency unsatisfiable fails', badDep.ok === false && badDep.errors.some(e => e.includes('depends on missing-dep')))
+const badNs = composePlugins([{ name: 'p1', manifest: { dependencies: ['core'] }, stages: [], contributions: [{ target: 'build-and-test', bundle: 'p1', adds: { produces: ['core-foo'] }, fragments: [] }] }])
+check('compose namespace violation fails', badNs.ok === false && badNs.errors.some(e => e.includes('reserved core- prefix')))
+const unknownTarget = composePlugins([{ name: 'p1', manifest: { dependencies: ['core'] }, stages: [], contributions: [{ target: 'nope-stage', bundle: 'p1', adds: {}, fragments: [] }] }])
+check('compose unknown target fails', unknownTarget.ok === false && unknownTarget.errors.some(e => e.includes('unknown stage nope-stage')))
 
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

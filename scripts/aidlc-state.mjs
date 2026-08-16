@@ -2058,4 +2058,274 @@ export function reusableArtifacts(stageId, existingFiles) {
   const set = new Set(existingFiles || [])
   return produces.filter(a => set.has(a))
 }
+
+// ==== D2: G23 official plugin mechanism — v2.3.0 format parity ================
+//
+// Official 18-plugin-mechanism.md: a plugin is a dir with .aidlc-plugin/plugin.json
+// (JSON manifest) + core-shaped subtrees (stages/, sensors/, tools/, contributions/).
+// Composition is install-time, strict-additive, never overrides; slug is identity;
+// contributions set-union into target stages + prose fragments splice at anchors.
+// Multi-tenant guards: namespacing (<plugin>- prefix, core-* reserved), slug
+// uniqueness across the chosen set and vs core, dependency resolution, conflicts
+// fail loud with attribution.
+
+/** Parse the official JSON manifest (.aidlc-plugin/plugin.json). */
+export function parsePluginManifestJson(text) {
+  let obj = null
+  try { obj = JSON.parse(String(text || '')) } catch (e) { return { ok: false, error: `invalid JSON manifest: ${e.message}` } }
+  if (!obj || typeof obj !== 'object') return { ok: false, error: 'manifest is not an object' }
+  const name = obj.name
+  if (typeof name !== 'string' || !/^[a-z0-9-]+$/.test(name) || name === 'core') {
+    return { ok: false, error: 'manifest.name must be kebab-case and not "core"' }
+  }
+  if (typeof obj.version !== 'string' || !/^\d+\.\d+\.\d+/.test(obj.version)) {
+    return { ok: false, error: 'manifest.version must be semver' }
+  }
+  const contributes = (obj.aidlc && obj.aidlc.contributes) || {}
+  return {
+    ok: true,
+    name,
+    version: obj.version,
+    description: obj.description || '',
+    author: (obj.author && obj.author.name) || '',
+    dependencies: Array.isArray(obj.dependencies) ? obj.dependencies : ['core'],
+    contributes: {
+      stages: contributes.stages || 'stages/',
+      agents: contributes.agents || 'agents/',
+      scopes: contributes.scopes || 'scopes/',
+      memory: contributes.memory || 'memory/',
+      sensors: contributes.sensors || 'sensors/',
+      knowledge: contributes.knowledge || 'knowledge/',
+      tools: contributes.tools || 'tools/',
+      overlays: contributes.overlays || 'contributions/',
+    },
+  }
+}
+
+/**
+ * Parse a contribution file (contributions/<phase>/<slug>.md): frontmatter with
+ * target/bundle/adds (produces/consumes/sensors/required_sections/scopes/requires_stage)
+ * + fragments [{anchor, order}], then prose fragments in the body.
+ */
+export function parsePluginContribution(text) {
+  const m = String(text || '').match(/^---\n([\s\S]*?)\n---([\s\S]*)$/)
+  if (!m) return { ok: false, error: 'contribution has no frontmatter block' }
+  const fields = parseYamlish(m[1])
+  if (typeof fields.target !== 'string' || !fields.target) return { ok: false, error: 'contribution missing target' }
+  if (typeof fields.bundle !== 'string' || !fields.bundle) return { ok: false, error: 'contribution missing bundle' }
+  const adds = (fields.adds && typeof fields.adds === 'object') ? fields.adds : {}
+  const fragments = Array.isArray(fields.fragments) ? fields.fragments : []
+  // body fragments: "## fragment: <anchor>" blocks
+  const bodyFragments = []
+  const re = /^## fragment: (\S+)\s*$/gm
+  let fm
+  while ((fm = re.exec(m[2] || '')) !== null) {
+    const start = fm.index + fm[0].length
+    const next = m[2].indexOf('## fragment:', start)
+    const block = (m[2].slice(start, next < 0 ? undefined : next)).trim()
+    bodyFragments.push({ anchor: fm[1], order: 0, body: block })
+  }
+  return {
+    ok: true,
+    target: fields.target,
+    bundle: fields.bundle,
+    adds,
+    fragments,
+    body_fragments: bodyFragments,
+  }
+}
+
+/**
+ * Minimal YAML-subset parser for plugin frontmatter: nested indentation, `key: value`,
+ * `key:` maps, `- item` lists, and `- key: value` object-list items (with nested keys).
+ * Official contribution frontmatter uses exactly this shape.
+ */
+export function parseYamlish(text) {
+  const lines = String(text || '').split('\n')
+  const root = {}
+  // stack entries: { indent, node, parent } — node is the value container that
+  // list items attach to (an empty map flips to an array); parent is the object
+  // that owns node under `key`, used to write back the flipped array.
+  const stack = [{ indent: -1, node: root, parent: null, key: null }]
+  for (const raw of lines) {
+    const trimmed = raw.replace(/\s+$/, '')
+    if (!trimmed.trim() || trimmed.trim().startsWith('#')) continue
+    const indent = trimmed.length - trimmed.trimStart().length
+    const content = trimmed.trim()
+    while (stack.length > 1 && indent <= stack[stack.length - 1].indent) stack.pop()
+    const top = stack[stack.length - 1]
+    const listItem = content.match(/^-\s*(.*)$/)
+    if (listItem) {
+      const rest = listItem[1].trim()
+      if (top.node === null || top.node === undefined || Array.isArray(top.node)) {
+        // already an array or a scalar — attach to the owning key if possible
+        if (top.parent && top.key) {
+          if (!Array.isArray(top.parent[top.key])) top.parent[top.key] = []
+          const kv = rest.match(/^([a-zA-Z_][\w-]*):\s*(.*)$/)
+          if (kv) {
+            const item = {}
+            const val = kv[2].trim()
+            item[kv[1]] = val === '' ? {} : scalar(val)
+            top.parent[top.key].push(item)
+            stack.push({ indent, node: item, parent: null, key: null })
+          } else {
+            top.parent[top.key].push(scalar(rest))
+            stack.push({ indent, node: null, parent: null, key: null })
+          }
+        }
+        continue
+      }
+      // node is an object container (from `key:`) → flip to array
+      if (top.parent && top.key !== null) top.parent[top.key] = []
+      else if (top.parent === null && top.key === null && top.node === root) { /* root list */ }
+      const arr = (top.parent && top.key !== null) ? top.parent[top.key] : []
+      const kv = rest.match(/^([a-zA-Z_][\w-]*):\s*(.*)$/)
+      if (kv) {
+        const item = {}
+        const val = kv[2].trim()
+        item[kv[1]] = val === '' ? {} : scalar(val)
+        arr.push(item)
+        stack.push({ indent, node: item, parent: null, key: null })
+      } else {
+        arr.push(scalar(rest))
+        stack.push({ indent, node: null, parent: null, key: null })
+      }
+      continue
+    }
+    const kv = content.match(/^([a-zA-Z_][\w-]*):\s*(.*)$/)
+    if (!kv) continue
+    const val = kv[2].trim()
+    if (val === '') {
+      top.node[kv[1]] = {}
+      stack.push({ indent, node: top.node[kv[1]], parent: top.node, key: kv[1] })
+    } else {
+      top.node[kv[1]] = scalar(val)
+      stack.push({ indent, node: null, parent: null, key: null })
+    }
+  }
+  return root
+}
+
+function scalar(val) {
+  if (/^-?\d+(\.\d+)?$/.test(val)) return Number(val)
+  if (val === 'true') return true
+  if (val === 'false') return false
+  if (val.startsWith('[') && val.endsWith(']')) return val.slice(1, -1).split(',').map(s => s.trim()).filter(Boolean)
+  return val.replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1')
+}
+
+/** Namespacing guard: contributed identifiers must carry the <plugin>- prefix (core-* reserved). */
+export function pluginNamespaceViolations(name, contributes) {
+  const violations = []
+  const all = []
+  // Official §7: namespacing applies to contributed artifact logical names
+  // (produces) — sensor ids and stage slugs are scoped by the plugin dir/bundle,
+  // not forced to carry the plugin prefix (official test-pro sensors are bare ids).
+  if (contributes.produces) for (const p of contributes.produces) all.push(['produce', p])
+  if (contributes.requires_stage) for (const r of contributes.requires_stage) all.push(['requires_stage', r])
+  for (const [kind, id] of all) {
+    if (typeof id !== 'string') continue
+    if (id.startsWith('core-')) violations.push(`${kind} ${id} uses reserved core- prefix`)
+    else if (!id.startsWith(`${name}-`)) violations.push(`${kind} ${id} is not ${name}-namespaced`)
+  }
+  return violations
+}
+
+/**
+ * Compose plan over bare core + chosen plugins (official install-time N-way merge).
+ * plugins: [{ name, version, manifest, stages: [{slug, phase, number, bundle, ...}],
+ *             contributions: [{target, bundle, adds, fragments}] }]
+ * Guards: slug uniqueness vs core + across set; namespacing; contribution target exists;
+ * dependency closure (core or chosen); deterministic fragment ordering.
+ */
+export function composePlugins(plugins, opts = {}) {
+  const errors = []
+  const warnings = []
+  const coreIds = new Set(STAGES.map(s => s.id))
+  const chosen = (plugins || []).map(p => p.name)
+  const chosenSet = new Set(chosen)
+  const newStages = []
+  const mergedContributions = {} // target -> { adds: {produces:[],consumes:[],sensors:[],required_sections:[]}, fragments: [] }
+  const seenSlugs = new Set()
+  const seenSensors = new Set()
+
+  for (const p of plugins || []) {
+    if (!chosenSet.has(p.name)) continue
+    // dependency closure
+    for (const dep of (p.manifest && p.manifest.dependencies) || []) {
+      if (dep === 'core') continue
+      const depName = String(dep).split('@')[0]
+      if (!chosenSet.has(depName)) {
+        errors.push(`${p.name} depends on ${depName} which is not in the chosen set`)
+      }
+    }
+    // new stages: slug unique vs core + set
+    for (const s of p.stages || []) {
+      if (!s || typeof s.slug !== 'string' || !s.slug) { errors.push(`${p.name} has a stage without a slug`); continue }
+      if (coreIds.has(s.slug)) errors.push(`${p.name} stage ${s.slug} collides with core`)
+      if (seenSlugs.has(s.slug)) errors.push(`${p.name} stage ${s.slug} collides with another plugin`)
+      seenSlugs.add(s.slug)
+      if (s.bundle && s.bundle !== p.name) errors.push(`${p.name} stage ${s.slug} bundle=${s.bundle} != plugin name`)
+      newStages.push({ plugin: p.name, slug: s.slug, phase: s.phase || '', number: s.number || '', bundle: s.bundle || p.name, name: s.name || s.slug, execution: s.execution || 'CONDITIONAL', mode: s.mode || 'inline', lead_agent: s.lead_agent || '', produces: s.produces || [], consumes: s.consumes || [], sensors: s.sensors || [], scopes: s.scopes || [], when: s.when || '' })
+      for (const prod of s.produces || []) {
+        if (typeof prod === 'string' && !prod.startsWith(`${p.name}-`)) errors.push(`${p.name} stage ${s.slug} produce ${prod} not ${p.name}-namespaced`)
+      }
+    }
+    // sensor manifests
+    for (const sn of p.sensors || []) {
+      if (seenSensors.has(sn)) errors.push(`${p.name} sensor ${sn} collides with another plugin`)
+      seenSensors.add(sn)
+      if (!sn.startsWith(`${p.name}-`)) errors.push(`${p.name} sensor ${sn} not ${p.name}-namespaced`)
+    }
+    // contributions
+    for (const c of p.contributions || []) {
+      if (!c || c.target === undefined) { errors.push(`${p.name} has a contribution without target`); continue }
+      if (!coreIds.has(c.target) && !seenSlugs.has(c.target)) {
+        errors.push(`${p.name} contribution targets unknown stage ${c.target}`)
+        continue
+      }
+      if (c.bundle && c.bundle !== p.name) errors.push(`${p.name} contribution to ${c.target} bundle=${c.bundle} != plugin name`)
+      const ns = pluginNamespaceViolations(p.name, c.adds || {})
+      for (const v of ns) errors.push(`${p.name} contribution to ${c.target}: ${v}`)
+      const key = c.target
+      mergedContributions[key] = mergedContributions[key] || { adds: { produces: [], consumes: [], sensors: [], required_sections: [], scopes: [], requires_stage: [] }, fragments: [] }
+      const acc = mergedContributions[key]
+      const adds = c.adds || {}
+      for (const prod of adds.produces || []) if (!acc.adds.produces.includes(prod)) acc.adds.produces.push(prod)
+      for (const cons of adds.consumes || []) {
+        const sig = typeof cons === 'object' ? JSON.stringify(cons) : cons
+        if (!acc.adds.consumes.some(x => JSON.stringify(x) === sig)) acc.adds.consumes.push(cons)
+      }
+      for (const s of adds.sensors || []) if (!acc.adds.sensors.includes(s)) acc.adds.sensors.push(s)
+      for (const r of adds.required_sections || []) if (!acc.adds.required_sections.includes(r)) acc.adds.required_sections.push(r)
+      for (const s of adds.scopes || []) if (!acc.adds.scopes.includes(s)) acc.adds.scopes.push(s)
+      for (const r of adds.requires_stage || []) if (!acc.adds.requires_stage.includes(r)) acc.adds.requires_stage.push(r)
+      // fragments: deterministic (order, bundle); conflict = same target+anchor+order from two bundles
+      const seenFrag = new Set()
+      for (const f of c.fragments || []) {
+        if (!f || !f.anchor) { warnings.push(`${p.name} contribution to ${c.target} has a fragment without anchor (dropped)`); continue }
+        const key2 = `${c.target}|${f.anchor}|${f.order || 0}`
+        if (seenFrag.has(key2)) errors.push(`${p.name} contribution to ${c.target} fragment ${f.anchor}@${f.order || 0} collides with another bundle`)
+        seenFrag.add(key2)
+        acc.fragments.push({ bundle: p.name, anchor: f.anchor, order: f.order || 0, body: (f.body || '').trim() })
+      }
+      // body fragments get order 0 + bundle
+      for (const bf of c.body_fragments || []) {
+        acc.fragments.push({ bundle: p.name, anchor: bf.anchor, order: bf.order || 0, body: bf.body || '' })
+      }
+    }
+  }
+  for (const key of Object.keys(mergedContributions)) {
+    mergedContributions[key].fragments.sort((a, b) => (a.order - b.order) || (a.bundle < b.bundle ? -1 : a.bundle > b.bundle ? 1 : 0))
+  }
+  const composeErrors = errors.filter(Boolean)
+  return {
+    ok: composeErrors.length === 0,
+    errors: composeErrors,
+    warnings,
+    new_stages: newStages,
+    contributions: mergedContributions,
+    stage_count: STAGES.length + newStages.length,
+  }
+}
 // ==== stateEngine end ====
