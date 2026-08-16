@@ -132,5 +132,8 @@ const fin = applyPatch(state, parseState(state), { checkboxes: Object.assign(Obj
 const fr = reportTransition(fin, parseState(fin), { stage: 'ci-pipeline', result: 'completed' })
 check('final complete sets Lifecycle Phase', parseState(fr.text).fields['Lifecycle Phase'] === 'CONSTRUCTION')
 
+
+check('uow-dep acyclic with edge', requiredSectionsCheck('## Graph\n\n```yaml\nunits:\n- id: u1\n- id: u2\n  depends_on: [u1]\n```\n', 'unit-of-work-dependency').edge_block === 'ok')
+
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

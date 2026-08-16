@@ -3,7 +3,7 @@ return {
     const fs = ctx.get('fs')
     if (fs === undefined) return
 
-                    // ==== stateEngine begin (inlined from scripts/aidlc-state.mjs) ====
+                        // ==== stateEngine begin (inlined from scripts/aidlc-state.mjs) ====
 const STATE_VERSION = '8'
 
 const PHASES = [
@@ -223,10 +223,13 @@ function requiredSectionsCheck(text, artifact) {
     if (!m) { edgeBlock = 'absent'; pass = false }
     else {
       const block = m[0]
-      const ids = Array.from(block.matchAll(/id:\s*(\S+)/g)).map(x => x[1])
-      const deps = Array.from(block.matchAll(/depends_on:\s*\[([^\]]*)\]/g)).map(x => x[1].split(',').map(t => t.trim()).filter(Boolean))
+      const units = Array.from(block.matchAll(/- id:\s*(\S+)([\s\S]*?)(?=\n- id:|\n```)/g)).map(u => ({
+        id: u[1],
+        deps: (u[2].match(/depends_on:\s*\[([^\]]*)\]/) || [])[1] ? u[2].match(/depends_on:\s*\[([^\]]*)\]/)[1].split(',').map(t => t.trim()).filter(Boolean) : [],
+      }))
+      const ids = units.map(u => u.id)
       if (ids.length === 0) { edgeBlock = 'malformed'; pass = false }
-      else if (hasCycle(ids, deps)) { edgeBlock = 'cyclic'; pass = false }
+      else if (hasCycle(ids, units.map(u => u.deps))) { edgeBlock = 'cyclic'; pass = false }
       else edgeBlock = 'ok'
     }
   }
