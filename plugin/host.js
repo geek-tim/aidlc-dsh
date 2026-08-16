@@ -3,7 +3,7 @@ return {
     const fs = ctx.get('fs')
     if (fs === undefined) return
 
-            // ==== stateEngine begin (inlined from scripts/aidlc-state.mjs) ====
+                // ==== stateEngine begin (inlined from scripts/aidlc-state.mjs) ====
 const STATE_VERSION = '8'
 
 const PHASES = [
@@ -73,8 +73,9 @@ function phaseLabel(phaseId) {
 
 function defaultState({ project, projectType, scope, cwd, space, label, depth = 'Standard', testStrategy = 'Standard' }) {
   const now = new Date()
-  const execute = STAGES.filter(s => s.phase !== 'operation').map(s => s.number)
-  const skip = STAGES.filter(s => s.phase === 'operation').map(s => `${s.number}: phase not in v1 scope`)
+  const execIds = stagesForScope(scope || 'mvp')
+  const execute = STAGES.filter(s => execIds.includes(s.id)).map(s => s.number)
+  const skip = STAGES.filter(s => !execIds.includes(s.id)).map(s => `${s.number}: scope ${scope || 'mvp'}`)
   const lines = []
   lines.push('# AI-DLC State Tracking')
   lines.push('')
@@ -122,8 +123,9 @@ function defaultState({ project, projectType, scope, cwd, space, label, depth = 
     lines.push('')
     lines.push(`### ${p.label.toUpperCase()} PHASE`)
     for (const s of STAGES.filter(x => x.phase === p.id)) {
-      const exe = s.phase === 'operation' ? 'SKIP: phase not in v1 scope' : 'EXECUTE'
-      const mark = s.phase === 'operation' ? 'S' : (s.id === 'workspace-scaffold' ? '-' : ' ')
+      const inScope = execIds.includes(s.id)
+      const exe = inScope ? 'EXECUTE' : `SKIP: scope ${scope || 'mvp'}`
+      const mark = inScope ? (s.id === 'workspace-scaffold' ? '-' : ' ') : 'S'
       lines.push(`- [${mark}] ${s.id} — ${exe}`)
     }
   }
@@ -202,19 +204,94 @@ function auditShardPath(record, host, clone) {
 
 const DIRECTIVE_KINDS = ['run-stage', 'ask', 'print', 'complete', 'parked', 'scope-confirm']
 
+// ── M1d: scope system (official 9-scope Stage-by-Scope matrix) ───────────────
+
+const SCOPES = ['enterprise', 'feature', 'mvp', 'poc', 'bugfix', 'refactor', 'infra', 'security-patch', 'workshop']
+
+/** Stage id -> scopes that EXECUTE it (derived from the official matrix). */
+const SCOPE_STAGES = {
+  'workspace-scaffold': SCOPES, 'workspace-detection': SCOPES, 'state-init': SCOPES,
+  'intent-capture': ['enterprise', 'feature', 'mvp', 'poc'],
+  'market-research': ['enterprise', 'feature'],
+  'feasibility': ['enterprise', 'feature', 'mvp'],
+  'scope-definition': ['enterprise', 'feature', 'mvp'],
+  'team-formation': ['enterprise', 'feature'],
+  'rough-mockups': ['enterprise', 'feature', 'mvp'],
+  'approval-handoff': ['enterprise', 'feature'],
+  'reverse-engineering': ['enterprise', 'feature', 'mvp', 'poc', 'bugfix', 'refactor', 'security-patch', 'workshop'],
+  'practices-discovery': ['enterprise', 'feature', 'mvp', 'infra', 'workshop'],
+  'requirements-analysis': SCOPES,
+  'user-stories': ['enterprise', 'feature', 'mvp', 'workshop'],
+  'refined-mockups': ['enterprise', 'feature', 'mvp', 'workshop'],
+  'domain-design': ['enterprise', 'feature', 'mvp', 'workshop'],
+  'units-generation': ['enterprise', 'feature', 'mvp', 'workshop'],
+  'contract-design': ['enterprise', 'feature', 'mvp', 'workshop'],
+  'delivery-planning': ['enterprise', 'feature', 'mvp', 'workshop'],
+  'functional-design': ['enterprise', 'feature', 'mvp', 'refactor', 'workshop'],
+  'nfr-requirements': ['enterprise', 'feature', 'mvp', 'infra', 'security-patch', 'workshop'],
+  'nfr-design': ['enterprise', 'feature', 'mvp', 'infra', 'workshop'],
+  'infrastructure-design': ['enterprise', 'feature', 'mvp', 'infra', 'workshop'],
+  'code-generation': ['enterprise', 'feature', 'mvp', 'poc', 'bugfix', 'refactor', 'security-patch', 'workshop'],
+  'build-and-test': ['enterprise', 'feature', 'mvp', 'poc', 'bugfix', 'refactor', 'security-patch', 'workshop'],
+  'ci-pipeline': ['enterprise', 'feature', 'mvp', 'infra', 'workshop'],
+  'deployment-pipeline': ['enterprise', 'feature', 'infra', 'security-patch', 'workshop'],
+  'environment-provisioning': ['enterprise', 'feature', 'infra', 'workshop'],
+  'deployment-execution': ['enterprise', 'feature', 'infra', 'security-patch', 'workshop'],
+  'observability-setup': ['enterprise', 'feature', 'infra', 'workshop'],
+  'incident-response': ['enterprise', 'feature', 'workshop'],
+  'performance-validation': ['enterprise', 'feature', 'workshop'],
+  'feedback-optimization': ['enterprise', 'feature', 'workshop'],
+}
+
+/** Stage ids a scope executes, in graph order. */
+function stagesForScope(scope) {
+  return STAGES.filter(s => (SCOPE_STAGES[s.id] || []).includes(scope)).map(s => s.id)
+}
+
+/** Keyword-based scope detection from freeform intent (official patterns). */
+function detectScope(text) {
+  const t = String(text || '').toLowerCase()
+  if (/(fix|bug|broken)/.test(t)) return 'bugfix'
+  if (/(refactor|clean up|simplify)/.test(t)) return 'refactor'
+  if (/(infrastructure|deploy|infra)/.test(t)) return 'infra'
+  if (/(security|cve|vulnerability|patch)/.test(t)) return 'security-patch'
+  if (/(proof of concept|prototype|poc|spike)/.test(t)) return 'poc'
+  if (/(mvp|minimum viable)/.test(t)) return 'mvp'
+  if (/(workshop|lab|training)/.test(t)) return 'workshop'
+  return 'feature'
+}
+
+/** Whether the audit shows a HUMAN_TURN after the stage's last approval gate opened (anti-autopilot). */
+function hasHumanTurnSince(auditLines, stage) {
+  let awaiting = null
+  let human = null
+  for (const line of auditLines) {
+    let e
+    try { e = JSON.parse(line) } catch (err) { continue }
+    if (!e || !e.eventType || !e.timestamp) continue
+    if (e.eventType === 'STAGE_AWAITING_APPROVAL' && e.stage === stage) awaiting = e.timestamp
+    if (e.eventType === 'HUMAN_TURN') human = e.timestamp
+  }
+  if (!human) return false
+  if (!awaiting) return true
+  return human > awaiting
+}
+
 /** Whether a stage carries an approval gate (all non-initialization, non-operation stages). */
 function hasGate(stageId) {
   const s = STAGES.find(x => x.id === stageId)
   return !!s && s.phase !== 'initialization' && s.phase !== 'operation'
 }
 
-/** Next unfinished in-scope stage after stageId (v1 scope: no operation). */
+/** Next unfinished stage in the active scope after stageId. */
 function nextInScope(parsed, stageId) {
+  const scope = parsed.fields['Scope'] || 'mvp'
+  const execIds = stagesForScope(scope)
   const idx = stageOrder(stageId)
   if (idx < 0) return null
   for (let i = idx + 1; i < STAGES.length; i++) {
     const s = STAGES[i]
-    if (s.phase === 'operation') continue
+    if (!execIds.includes(s.id)) continue
     const mark = parsed.checkboxes[s.id]
     if (!mark || mark === ' ') return s.id
     if (mark === '-' || mark === '?' || mark === 'R') return s.id
@@ -227,9 +304,11 @@ function routeDirective(parsed, opts = {}) {
   const status = parsed.fields['Status'] || 'Running'
   if (status === 'Completed') return { kind: 'complete', workflow: true }
   if (opts.parked) return { kind: 'parked', message: opts.parked }
+  const scope = parsed.fields['Scope'] || 'mvp'
+  const execIds = stagesForScope(scope)
   let current = parsed.fields['Current Stage'] || null
   if (!current) {
-    const first = STAGES.find(s => s.phase !== 'operation' && (!parsed.checkboxes[s.id] || parsed.checkboxes[s.id] === ' '))
+    const first = STAGES.find(s => execIds.includes(s.id) && (!parsed.checkboxes[s.id] || parsed.checkboxes[s.id] === ' '))
     if (!first) return { kind: 'complete', workflow: true }
     current = first.id
   }
@@ -289,6 +368,7 @@ function reportTransition(text, parsed, { stage, result, reason }) {
     if (mark !== '-' && mark !== '?' && mark !== 'R') throw new Error(`stage ${stage} cannot complete from [${mark}]`)
     patch.checkboxes[stage] = 'x'
     events.push({ event: 'STAGE_COMPLETED', fields: { stage } })
+    if (mark === '?') events.push({ event: 'GATE_APPROVED', fields: { stage } })
     const next = nextInScope(parsed, stage)
     if (next) {
       patch.checkboxes[next] = '-'
@@ -386,6 +466,26 @@ function reportTransition(text, parsed, { stage, result, reason }) {
       const info = await fs.stat(target)
       const prev = info ? (await fs.readText(target)).replace(/\n?$/, '\n') : ''
       await fs.writeText(target, prev + auditJson(event, fields) + '\n')
+    }
+
+    async function readAuditLines(cwd) {
+      const st = await readState(cwd)
+      if (!st) return []
+      const rec = await recordPath(st.parsed, '')
+      const lines = []
+      try {
+        const dir = await fs.resolve(`${rec}/audit`, { cwd })
+        const entries = await fs.listDir(dir)
+        for (const shard of entries.filter(e => e.type === 'file' && e.name.endsWith('.md'))) {
+          const text = await fs.readText(shard.target)
+          for (const line of text.split('\n')) {
+            const t = line.trim()
+            if (t) lines.push(t)
+          }
+        }
+      } catch (e) { /* no audit dir yet */ }
+      lines.sort()
+      return lines
     }
 
     async function detectProjectType(cwd) {
@@ -549,11 +649,66 @@ function reportTransition(text, parsed, { stage, result, reason }) {
         const cwd = args.cwd || '.'
         const st = await readState(cwd)
         if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        if ((args.result === 'completed' || args.result === 'rejected') && hasGate(args.stage)) {
+          const auditLines = await readAuditLines(cwd)
+          if (!hasHumanTurnSince(auditLines, args.stage)) {
+            return `BLOCKED: no HUMAN_TURN recorded since ${args.stage} gate opened — record the human decision with aidlc_human_turn first (anti-autopilot).`
+          }
+        }
         const out = reportTransition(st.text, st.parsed, { stage: args.stage, result: args.result, reason: args.reason })
         for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
         await writeState(cwd, out.text)
         const mark = parseState(out.text).checkboxes[args.stage]
         return `COMMITTED: ${args.stage} [${mark}] via ${args.result}; events: ${out.events.map(e => e.event).join(', ')}`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_human_turn',
+      'Record a real human decision/input in the audit (HUMAN_TURN). Required before approving or rejecting a gated stage (anti-autopilot).',
+      { text: { type: 'string', required: true }, cwd: { type: 'string' } },
+      async (args) => {
+        await appendAudit(args.cwd || '.', 'HUMAN_TURN', { text: args.text })
+        return 'HUMAN_TURN recorded'
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_scope_detect',
+      'Detect the AIDLC scope from freeform intent text (official keyword patterns) and report the stage counts.',
+      { text: { type: 'string', required: true } },
+      async (args) => {
+        const scope = detectScope(args.text)
+        const ids = stagesForScope(scope)
+        return `${scope}: ${ids.length} stages execute — ${ids.join(', ')}`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_questions',
+      'Stage question flow: collect (write <record>/<phase>/<stage>-questions.md), answer (append), approve (emit QUESTION_ANSWERED + DECISION_RECORDED).',
+      { action: { type: 'string', required: true }, stage: { type: 'string', required: true }, text: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        const rec = await recordPath(st.parsed, stageOf(args.stage))
+        const file = `${rec}/${args.stage}-questions.md`
+        const target = await fs.resolve(file, { cwd })
+        const info = await fs.stat(target)
+        if (args.action === 'collect') {
+          if (!args.text) return 'collect requires text (the questions)'
+          await fs.writeText(target, `# ${args.stage} Questions\n\n${args.text}\n`)
+          await appendAudit(cwd, 'STAGE_AWAITING_APPROVAL', { stage: args.stage, artifacts: [file] })
+          return `COLLECTED: ${file}`
+        }
+        if (args.action === 'answer') {
+          if (!args.text || !info) return 'answer requires text and an existing questions file'
+          const prev = (await fs.readText(target)).replace(/\n?$/, '\n')
+          await fs.writeText(target, `${prev}## Answer\n\n${args.text}\n`)
+          await appendAudit(cwd, 'QUESTION_ANSWERED', { stage: args.stage, text: args.text })
+          return `ANSWERED: ${file}`
+        }
+        if (args.action === 'approve') {
+          if (!info) return 'approve requires a collected questions file'
+          await appendAudit(cwd, 'DECISION_RECORDED', { stage: args.stage, text: args.text || 'approved' })
+          return 'DECISION_RECORDED'
+        }
+        return `unknown action ${args.action} (collect|answer|approve)`
       }))
 
     harness.registerTool(ctx, tool('aidlc_audit',

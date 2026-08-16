@@ -1,4 +1,4 @@
-import { STATE_VERSION, PHASES, STAGES, GATE_ARTIFACTS, defaultState, parseState, stageOrder, gateRequired, auditEntry, EVENTS, auditJson, auditShardPath, routeDirective, reportTransition, applyPatch } from './aidlc-state.mjs'
+import { STATE_VERSION, PHASES, STAGES, GATE_ARTIFACTS, defaultState, parseState, stageOrder, gateRequired, auditEntry, EVENTS, auditJson, auditShardPath, routeDirective, reportTransition, applyPatch, SCOPES, stagesForScope, detectScope, hasHumanTurnSince } from './aidlc-state.mjs'
 
 let passed = 0, failed = 0
 function check(name, cond) {
@@ -14,7 +14,7 @@ check('operation phase skipped', parseState(state).phases['Operation'] === 'Skip
 check('workspace-scaffold in progress', parseState(state).checkboxes['workspace-scaffold'] === '-')
 check('requirements-analysis pending', parseState(state).checkboxes['requirements-analysis'] === ' ')
 check('33 stage checkbox rows total', (state.match(/^- \[.\] [a-z0-9-]+ — /gm) || []).length === 33)
-check('operation stages marked SKIP', (state.match(/^- \[.\] [a-z0-9-]+ — SKIP: phase not in v1 scope$/gm) || []).length === 7)
+check('mvp skipped rows = 10 with scope reason', (state.match(/- \[S\] [a-z0-9-]+ — SKIP: scope mvp$/gm) || []).length === 10)
 check('STAGES has 33 entries', STAGES.length === 33)
 check('stageOrder ascending', stageOrder('workspace-scaffold') < stageOrder('intent-capture') && stageOrder('intent-capture') < stageOrder('requirements-analysis'))
 check('gateRequired ideation has intent-statement', gateRequired('ideation').includes('intent-statement'))
@@ -77,6 +77,32 @@ const allDone = applyPatch(state, fresh, { checkboxes: Object.assign(Object.from
 const r6 = reportTransition(allDone, parseState(allDone), { stage: 'ci-pipeline', result: 'completed' })
 check('last completed -> workflow Completed', parseState(r6.text).fields['Status'] === 'Completed')
 check('workflow completed emits WORKFLOW_COMPLETED', r6.events.some(e => e.event === 'WORKFLOW_COMPLETED'))
+
+
+// ── M1c/M1d/M1e: gates, scopes, human-turn ───────────────────────────────────
+check('SCOPES has 9 entries', SCOPES.length === 9)
+check('mvp executes 23 stages', stagesForScope('mvp').length === 23)
+check('bugfix executes 7 stages', stagesForScope('bugfix').length === 7)
+check('enterprise executes 33 stages', stagesForScope('enterprise').length === 33)
+check('detectScope bugfix', detectScope('fix the login bug') === 'bugfix')
+check('detectScope refactor', detectScope('clean up this mess') === 'refactor')
+check('detectScope security', detectScope('patch a CVE') === 'security-patch')
+check('detectScope default feature', detectScope('build a new dashboard') === 'feature')
+const bf = defaultState({ project: 'T', projectType: 'Greenfield', scope: 'bugfix', cwd: '/tmp/t', space: 'dev', label: 'bf' })
+check('bugfix state skips 26 stages', (bf.match(/- \[S\] [a-z0-9-]+ — SKIP: scope bugfix$/gm) || []).length === 26)
+check('bugfix state executes intent? no', !bf.includes('- [ ] intent-capture — EXECUTE') && bf.includes('- [S] intent-capture — SKIP: scope bugfix'))
+// GATE_APPROVED on completed-from-?
+const gt = applyPatch(state, fresh, { checkboxes: { 'workspace-scaffold': 'x', 'intent-capture': '?' }, 'Current Stage': 'intent-capture', 'Next Stage': 'market-research' })
+const gp = parseState(gt)
+const gc = reportTransition(gt, gp, { stage: 'intent-capture', result: 'completed' })
+check('completed from ? emits GATE_APPROVED', gc.events.some(e => e.event === 'GATE_APPROVED'))
+// HUMAN_TURN guard
+const lines1 = [JSON.stringify({ eventType: 'STAGE_AWAITING_APPROVAL', timestamp: '2026-08-16T07:00:00Z', stage: 'intent-capture' })]
+check('no HUMAN_TURN -> false', hasHumanTurnSince(lines1, 'intent-capture') === false)
+const lines2 = lines1.concat([JSON.stringify({ eventType: 'HUMAN_TURN', timestamp: '2026-08-16T07:01:00Z', text: 'ok' })])
+check('HUMAN_TURN after gate -> true', hasHumanTurnSince(lines2, 'intent-capture') === true)
+const lines3 = [JSON.stringify({ eventType: 'HUMAN_TURN', timestamp: '2026-08-16T07:01:00Z' }), JSON.stringify({ eventType: 'STAGE_AWAITING_APPROVAL', timestamp: '2026-08-16T07:02:00Z', stage: 'intent-capture' })]
+check('HUMAN_TURN before gate -> false', hasHumanTurnSince(lines3, 'intent-capture') === false)
 
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)
