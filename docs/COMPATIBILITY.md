@@ -73,6 +73,12 @@
 28. **reviewer freeze + plan-approval guard**：✅ M6 落地——`aidlc_commit` 对 REVIEW_FREEZE_BLOCKED 后无新 REVIEW_COMPLETED 的阶段 BLOCKED；code-generation completed 必须已有 DECISION_RECORDED（否则 BLOCKED + PLAN_APPROVAL_BLOCKED），对齐官方 plan-approval-guard 的"总是要求批准"语义。
 29. **deliver-stage-rules**：✅ M6 落地——`aidlc_route` 指令附带 `rules` 束（org/team/project/phase 四层 memory 文件的 bullet 规则，按层前缀），对齐官方 steering 规则分发。
 30. **graph 漂移医生**：✅ M6 落地——`aidlc_doctor` 校验持久化 `stage-graph.json`（缺失/未知阶段、phase 错配），配合 `aidlc_graph compile` 修复后 DOCTOR_OK。
+31. **ARS compose（自适应作曲器）**：✅ M7 落地（M7a）——官方 `ars-priors.json` 全量内联（5 组件权重、band 边界、EV 阈值、33 阶段 cost/targets/role/projectTypes）；`aidlc_compose propose` 计算加权复合 + band + 每阶段 EXECUTE/SKIP 网格（EV 筛选、phase-gate 折叠、COMPLETED 优先、greenfield 跳过 RE）并发射 RECOMPOSED；`apply` 翻转 pending 后缀（EXECUTE 保持 [ ]、SKIP 标 [S]）。
+32. **Bolt 完整状态机**：✅ M7 落地（M7b）——walking-skeleton flag、halt-and-ask（`aidlc_bolt halt retry|skip|abort` → BOLT_FAILED + `Merge-Held: true` runtime 字段，skip 附加 STAGE_SKIPPED）、`release-merge`（清 held + BOLT_COMPLETED）、`status` 摘要；Merge-Held 为内部协调状态不发射审计（官方语义）。
+33. **mob 并行执行**：✅ M7 落地（M7c）——`aidlc_mob prepare|merge` 读写 `<record>/<phase>/<stage>-mob/{lead,design,developer}.md` 贡献文件并确定性汇合写入阶段产物（含自动传感器）；子代理并行派发由 conductor 按 stage mode 执行。
+34. **5 层规则束**：✅ M7 落地（M7d）——`aidlc_route` 规则读取扩展为 org → team → project → phase → stage 五层（strict-additive），与官方 steering 层序一致。
+35. **statusline 深化**：✅ M7 落地（M7e）——client 面板新增门禁徽标（下一门禁阶段 + 缺失产物提示）与 usage 段（ledger totals），RPC get-state 附加 gate/usage 字段。
+36. **worktree verify**：✅ M7 落地（M7f）——`aidlc_worktree verify <WORKTREE_*> [name]` 回查审计最近匹配事件（默认 60s 新鲜度），输出 verified/absent/stale，对齐官方 post-dispatch backstop。
 
 ## 5. 升级路径
 

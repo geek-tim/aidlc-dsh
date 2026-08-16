@@ -1546,4 +1546,222 @@ export function rulesForStage(memoryFiles, stage) {
   }
   return rules
 }
+
+// ==== M8a: G23 plugin manifest — official plugin dir -> DSH preset snippet ====
+
+export function parsePluginManifest(md) {
+  const m = String(md || '').match(/^---\n([\s\S]*?)\n---/)
+  if (!m) return { ok: false, error: 'no frontmatter block' }
+  const fields = {}
+  let listKey = null
+  for (const line of m[1].split('\n')) {
+    const li = line.match(/^  - (.+)$/)
+    if (li && listKey) { fields[listKey].push(li[1].trim()); continue }
+    listKey = null
+    const kv = line.match(/^(\w+):\s*(.*)$/)
+    if (!kv) continue
+    const val = kv[2].trim()
+    if (val === '') { listKey = kv[1]; fields[kv[1]] = [] }
+    else if (val.startsWith('[')) fields[kv[1]] = val.slice(1, -1).split(',').map(s => s.trim()).filter(Boolean)
+    else fields[kv[1]] = val
+  }
+  const required = ['id', 'name', 'version']
+  const missing = required.filter(k => !fields[k])
+  if (missing.length) return { ok: false, error: `missing manifest fields: ${missing.join(', ')}` }
+  return {
+    ok: true,
+    id: fields.id, name: fields.name, version: fields.version,
+    stages: fields.stages || [], agents: fields.agents || [],
+    scopes: fields.scopes || [], sensors: fields.sensors || [],
+    rules: fields.rules || [],
+  }
+}
+
+export function pluginToPresetSnippet(manifest) {
+  if (!manifest || !manifest.ok) return '# (invalid manifest)'
+  const lines = []
+  lines.push(`# AIDLC plugin "${manifest.name}" (${manifest.id} v${manifest.version}) — DSH preset mapping`)
+  lines.push('')
+  lines.push('## Stages contributed')
+  for (const s of manifest.stages) lines.push(`- \`aidlc-${s}\` runner + artifact registry entries`)
+  lines.push('')
+  lines.push('## Agents contributed')
+  for (const a of manifest.agents) lines.push(`- persona \`${a}\` (tier from official frontmatter; model hint via aidlc_tiers)`)
+  lines.push('')
+  if (manifest.scopes.length) lines.push(`## Scopes: ${manifest.scopes.join(', ')}`)
+  if (manifest.sensors.length) lines.push(`## Sensors: ${manifest.sensors.join(', ')}`)
+  if (manifest.rules.length) {
+    lines.push('')
+    lines.push('## Rule contributions (strict-additive)')
+    for (const r of manifest.rules) lines.push(`- ${r}`)
+  }
+  return lines.join('\n')
+}
+
+// ==== M8b: G25 active-intent resume summary ====
+
+export function activeIntentSummary(registry, stateFiles) {
+  const active = (registry || []).filter(e => e.status === 'running')
+  return active.map(e => {
+    const st = (stateFiles || {})[e.dirName] || null
+    return {
+      dirName: e.dirName, slug: e.slug, scope: e.scope,
+      current_stage: st ? st.fields['Current Stage'] : null,
+      status: st ? st.fields['Status'] : 'no-state',
+      parked: st ? !!st.fields['Parked'] : false,
+    }
+  })
+}
+
+// ==== M8c: codekb — brownfield knowledge base ====
+
+export function codekbDir(space, repo) { return `aidlc/spaces/${space}/codekb/${repo}` }
+export function codekbIndexPath(space, repo) { return `${codekbDir(space, repo)}/index.md` }
+
+export function codekbEntry({ path, type, summary, stage }) {
+  return `- \`${path}\` (${type}) — ${summary}${stage ? ` [stage: ${stage}]` : ''}`
+}
+
+// ==== M8d: state fork / merge ====
+
+export function forkStatePatch(text, parsed, label) {
+  const ts = new Date().toISOString()
+  let out = text
+  const forkLine = `- **Fork**: ${label || 'session'} @ ${ts}`
+  out = insertRuntimeField(out, 'Fork', forkLine)
+  return { text: out, events: [{ event: 'STATE_FORKED', fields: { fork: label || 'session', timestamp: ts } }] }
+}
+
+export function mergeStatePatch(textA, parsedA, textB, parsedB, label) {
+  // Field union: B wins on conflict, except runtime-only fields from A.
+  const fields = Object.assign({}, parsedA.fields, parsedB.fields)
+  const checkboxes = Object.assign({}, parsedA.checkboxes, parsedB.checkboxes)
+  const phases = Object.assign({}, parsedA.phases, parsedB.phases)
+  const patch = {}
+  for (const [k, v] of Object.entries(fields)) {
+    if (['Fork', 'Parked', 'Parked At Stage'].includes(k)) continue
+    patch[k] = v
+  }
+  for (const [slug, mark] of Object.entries(checkboxes)) {
+    // later (B) mark wins unless A completed and B not
+    if (mark === 'x' && parsedB.checkboxes[slug] !== 'x' && parsedB.checkboxes[slug] !== undefined) continue
+    if (mark === 'x' || (parsedB.checkboxes[slug] === undefined)) patch[`checkbox:${slug}`] = mark
+  }
+  let out = textA
+  // apply checkbox marks
+  for (const [key, val] of Object.entries(patch)) {
+    if (key.startsWith('checkbox:')) {
+      const slug = key.slice(9)
+      const re = new RegExp(`^- \\[.\\] ${slug} — `, 'm')
+      if (re.test(out)) out = out.replace(re, `- [${val}] ${slug} — `)
+    } else {
+      out = applyPatch(out, parsedA, { [key]: val })
+    }
+  }
+  return {
+    text: out,
+    events: [{ event: 'STATE_MERGED', fields: { merge: label || 'session', timestamp: new Date().toISOString() } }],
+  }
+}
+
+// ==== M8e: tier -> model routing hint ====
+
+export function tierModelHint(tier) {
+  if (tier === 'judgment') return 'frontier (deep reasoning)'
+  if (tier === 'balanced') return 'mid-tier (balanced cost/quality)'
+  if (tier === 'templated') return 'fast (deterministic, low cost)'
+  return 'default'
+}
+
+// ==== M8f: 5-layer rule conflict gate ====
+
+const NEGATION = /\b(never|must not|禁止|不要|no)\b/i
+
+export function ruleConflictCheck(layers) {
+  // layers: { org: [rules], team: [...], project: [...], phase: [...], stage: [...] }
+  const conflicts = []
+  const seen = new Map() // normalized text -> [layer, original]
+  const norm = s => String(s).toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, ' ').trim()
+  for (const layer of ['org', 'team', 'project', 'phase', 'stage']) {
+    for (const rule of (layers[layer] || [])) {
+      const n = norm(rule)
+      if (seen.has(n)) {
+        conflicts.push({ type: 'duplicate', a: `${seen.get(n)[0]}: ${seen.get(n)[1]}`, b: `${layer}: ${rule}` })
+      } else {
+        seen.set(n, [layer, rule])
+        // cross-layer contradiction: same core topic with opposite polarity
+        // (strip negations AND permissive verbs so "allow PII export" and
+        // "never export PII" reduce to the same core "pii export")
+        const core = s => {
+          let c = norm(s)
+          c = c.replace(/\b(never|must not|no|don't|dont)\b/g, ' ').trim()
+          c = c.replace(/\b(allow|permit|enable|must|should|always)\b/g, ' ').trim()
+          return c.replace(/\s+/g, ' ').split(' ').sort().join(' ')
+        }
+        const base = core(rule)
+        if (base && base.length > 4) {
+          for (const [ol, or] of Array.from(seen.values())) {
+            if (ol === layer && or === rule) continue // skip self
+            const obase = core(or)
+            if (obase === base && NEGATION.test(rule) !== NEGATION.test(or)) {
+              conflicts.push({ type: 'contradiction', a: `${ol}: ${or}`, b: `${layer}: ${rule}` })
+            }
+          }
+        }
+      }
+    }
+  }
+  return { ok: conflicts.length === 0, conflicts }
+}
+
+export function practicesPromote(text, layer, rule) {
+  // append rule to a layer file (team.md default); returns new text
+  return `${String(text || '').replace(/\n?$/, '\n')}- ${rule}\n`
+}
+
+// ==== M8g: goal directive ====
+
+export function goalDirective(parsed) {
+  const cur = parsed.fields['Current Stage'] || 'none'
+  const mark = parsed.checkboxes[cur] || ' '
+  const next = nextInScope(parsed, cur)
+  return {
+    current_stage: cur,
+    mark,
+    next_action: mark === '?' ? 'awaiting human approval (ask)' : mark === 'R' ? 'revise stage body' : mark === 'x' || mark === 'S' ? `run ${next || 'complete'}` : `execute ${cur}`,
+    suggest: `aidlc_route -> act -> aidlc_commit`,
+  }
+}
+
+// ==== M8h: depth guidance ====
+
+const DEPTH_GUIDANCE = {
+  minimal: {
+    intent: 'minimal: core ALWAYS stages only; skip conditional stages unless user asks.',
+    artifact: 'minimal: one consolidated artifact per stage; sensor pass required for gate artifacts only.',
+    review: 'minimal: no reviewer round unless requested; rely on gate sensors.',
+  },
+  standard: {
+    intent: 'standard: ALWAYS + conditionally-relevant stages per scope matrix.',
+    artifact: 'standard: full artifact set per stage; sensors run on all produces.',
+    review: 'standard: reviewer round on design/architecture stages (advisory).',
+  },
+  comprehensive: {
+    intent: 'comprehensive: full scope execution incl. conditional stages; ARS ceremony where justified.',
+    artifact: 'comprehensive: complete artifact set + traceability; all sensors green.',
+    review: 'comprehensive: reviewer rounds with 2-round cap; plan-approval gate enforced.',
+  },
+}
+
+export function depthGuidance(depth, stage) {
+  const dk = DEPTH_GUIDANCE[depth] ? depth : 'standard'
+  const d = DEPTH_GUIDANCE[dk]
+  const s = STAGES.find(x => x.id === stage)
+  return {
+    depth: dk,
+    stage,
+    phase: s ? s.phase : '',
+    guidance: d,
+  }
+}
 // ==== stateEngine end ====

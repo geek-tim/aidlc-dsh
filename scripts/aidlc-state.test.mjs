@@ -467,5 +467,64 @@ check('worktreeVerify stale', worktreeVerify(wtOld, 'WORKTREE_CREATED', 'bolt-a'
 const rules5 = rulesForStage({ org: '- o', team: '- t', project: '- p', phase: '- ph', stage: '- s' }, 'intent-capture')
 check('rulesForStage 5 layers ordered', rules5.length === 5 && rules5[0] === 'org: o' && rules5[4] === 'stage: s')
 
+// ── M8a: plugin manifest ─────────────────────────────────────────────────────
+import { parsePluginManifest, pluginToPresetSnippet, activeIntentSummary, codekbDir, codekbIndexPath, codekbEntry, forkStatePatch, mergeStatePatch, tierModelHint, ruleConflictCheck, practicesPromote, goalDirective, depthGuidance } from './aidlc-state.mjs'
+
+const manifestMd = '---\nid: acme-banking\nname: Acme Banking\nversion: 1.2.0\nstages:\n  - kyc-check\n  - compliance-report\nagents:\n  - aidlc-compliance-agent\nscopes:\n  - enterprise\nsensors:\n  - required-sections\nrules:\n  - never export PII\n---\n# Body\n'
+const manifest = parsePluginManifest(manifestMd)
+check('plugin manifest ok', manifest.ok === true && manifest.id === 'acme-banking' && manifest.version === '1.2.0')
+check('plugin manifest lists', manifest.stages.length === 2 && manifest.agents.length === 1 && manifest.rules.length === 1)
+const badManifest = parsePluginManifest('# no frontmatter')
+check('plugin manifest missing frontmatter', badManifest.ok === false)
+const missingFields = parsePluginManifest('---\nid: x\n---\n')
+check('plugin manifest missing required', missingFields.ok === false)
+const snippet = pluginToPresetSnippet(manifest)
+check('plugin snippet contains sections', snippet.includes('kyc-check') && snippet.includes('compliance-agent') && snippet.includes('never export PII'))
+
+// ── M8b: active intent summary ───────────────────────────────────────────────
+const intentSummary = activeIntentSummary(
+  [{ dirName: 'a', slug: 'a', scope: 'mvp', status: 'running' }, { dirName: 'b', slug: 'b', scope: 'feature', status: 'completed' }],
+  { a: { fields: { 'Current Stage': 'scope-definition', 'Status': 'Running', 'Parked': '' } } })
+check('intent summary filters running', intentSummary.length === 1 && intentSummary[0].current_stage === 'scope-definition')
+
+// ── M8c: codekb ──────────────────────────────────────────────────────────────
+check('codekb dir', codekbDir('dev', 'repo-a') === 'aidlc/spaces/dev/codekb/repo-a')
+check('codekb index path', codekbIndexPath('dev', 'repo-a') === 'aidlc/spaces/dev/codekb/repo-a/index.md')
+check('codekb entry', codekbEntry({ path: 'src/a.ts', type: 'ts', summary: 'module', stage: 'reverse-engineering' }).includes('src/a.ts'))
+
+// ── M8d: state fork / merge ──────────────────────────────────────────────────
+const forked = forkStatePatch(state, parseState(state), 'clone-1')
+check('fork inserts Fork field', parseState(forked.text).fields['Fork'] !== undefined)
+check('fork emits STATE_FORKED', forked.events[0].event === 'STATE_FORKED')
+const stateB = recomposeText(state, parseState(state), { 'market-research': 'SKIP' })
+const merged = mergeStatePatch(state, parseState(state), stateB, parseState(stateB), 'clone-1')
+const mergedParsed = parseState(merged.text)
+check('merge B checkbox wins', mergedParsed.checkboxes['market-research'] === 'S')
+check('merge emits STATE_MERGED', merged.events[0].event === 'STATE_MERGED')
+
+// ── M8e: tier model hint ─────────────────────────────────────────────────────
+check('tier hint judgment', tierModelHint('judgment') === 'frontier (deep reasoning)')
+check('tier hint templated', tierModelHint('templated') === 'fast (deterministic, low cost)')
+check('tier hint unknown', tierModelHint('zzz') === 'default')
+
+// ── M8f: rule conflict gate ──────────────────────────────────────────────────
+const noConflict = ruleConflictCheck({ org: ['- keep secrets safe'], team: ['- use kebab-case'] })
+check('rule conflict none', noConflict.ok === true)
+const dupConflict = ruleConflictCheck({ org: ['- keep secrets safe'], team: ['- keep secrets safe'] })
+check('rule conflict duplicate detected', dupConflict.ok === false && dupConflict.conflicts[0].type === 'duplicate')
+const crossConflict = ruleConflictCheck({ org: ['- allow PII export'], team: ['- never export PII'] })
+check('rule conflict contradiction detected', crossConflict.ok === false && crossConflict.conflicts.some(c => c.type === 'contradiction'))
+const promoted = practicesPromote('', 'team', 'use typed interfaces')
+check('practicesPromote appends', promoted.trim().endsWith('- use typed interfaces'))
+
+// ── M8g: goal directive ──────────────────────────────────────────────────────
+const goal = goalDirective(parseState(state))
+check('goal directive shape', goal.current_stage === 'workspace-scaffold' && goal.mark === '-' && goal.suggest.includes('aidlc_route'))
+
+// ── M8h: depth guidance ──────────────────────────────────────────────────────
+const dg = depthGuidance('minimal', 'requirements-analysis')
+check('depth guidance minimal', dg.depth === 'minimal' && dg.stage === 'requirements-analysis' && dg.guidance.intent.length > 0)
+check('depth guidance fallback', depthGuidance('bogus', 'x').depth === 'standard')
+
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

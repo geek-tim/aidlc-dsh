@@ -1549,6 +1549,224 @@ function rulesForStage(memoryFiles, stage) {
   }
   return rules
 }
+
+// ==== M8a: G23 plugin manifest — official plugin dir -> DSH preset snippet ====
+
+function parsePluginManifest(md) {
+  const m = String(md || '').match(/^---\n([\s\S]*?)\n---/)
+  if (!m) return { ok: false, error: 'no frontmatter block' }
+  const fields = {}
+  let listKey = null
+  for (const line of m[1].split('\n')) {
+    const li = line.match(/^  - (.+)$/)
+    if (li && listKey) { fields[listKey].push(li[1].trim()); continue }
+    listKey = null
+    const kv = line.match(/^(\w+):\s*(.*)$/)
+    if (!kv) continue
+    const val = kv[2].trim()
+    if (val === '') { listKey = kv[1]; fields[kv[1]] = [] }
+    else if (val.startsWith('[')) fields[kv[1]] = val.slice(1, -1).split(',').map(s => s.trim()).filter(Boolean)
+    else fields[kv[1]] = val
+  }
+  const required = ['id', 'name', 'version']
+  const missing = required.filter(k => !fields[k])
+  if (missing.length) return { ok: false, error: `missing manifest fields: ${missing.join(', ')}` }
+  return {
+    ok: true,
+    id: fields.id, name: fields.name, version: fields.version,
+    stages: fields.stages || [], agents: fields.agents || [],
+    scopes: fields.scopes || [], sensors: fields.sensors || [],
+    rules: fields.rules || [],
+  }
+}
+
+function pluginToPresetSnippet(manifest) {
+  if (!manifest || !manifest.ok) return '# (invalid manifest)'
+  const lines = []
+  lines.push(`# AIDLC plugin "${manifest.name}" (${manifest.id} v${manifest.version}) — DSH preset mapping`)
+  lines.push('')
+  lines.push('## Stages contributed')
+  for (const s of manifest.stages) lines.push(`- \`aidlc-${s}\` runner + artifact registry entries`)
+  lines.push('')
+  lines.push('## Agents contributed')
+  for (const a of manifest.agents) lines.push(`- persona \`${a}\` (tier from official frontmatter; model hint via aidlc_tiers)`)
+  lines.push('')
+  if (manifest.scopes.length) lines.push(`## Scopes: ${manifest.scopes.join(', ')}`)
+  if (manifest.sensors.length) lines.push(`## Sensors: ${manifest.sensors.join(', ')}`)
+  if (manifest.rules.length) {
+    lines.push('')
+    lines.push('## Rule contributions (strict-additive)')
+    for (const r of manifest.rules) lines.push(`- ${r}`)
+  }
+  return lines.join('\n')
+}
+
+// ==== M8b: G25 active-intent resume summary ====
+
+function activeIntentSummary(registry, stateFiles) {
+  const active = (registry || []).filter(e => e.status === 'running')
+  return active.map(e => {
+    const st = (stateFiles || {})[e.dirName] || null
+    return {
+      dirName: e.dirName, slug: e.slug, scope: e.scope,
+      current_stage: st ? st.fields['Current Stage'] : null,
+      status: st ? st.fields['Status'] : 'no-state',
+      parked: st ? !!st.fields['Parked'] : false,
+    }
+  })
+}
+
+// ==== M8c: codekb — brownfield knowledge base ====
+
+function codekbDir(space, repo) { return `aidlc/spaces/${space}/codekb/${repo}` }
+function codekbIndexPath(space, repo) { return `${codekbDir(space, repo)}/index.md` }
+
+function codekbEntry({ path, type, summary, stage }) {
+  return `- \`${path}\` (${type}) — ${summary}${stage ? ` [stage: ${stage}]` : ''}`
+}
+
+// ==== M8d: state fork / merge ====
+
+function forkStatePatch(text, parsed, label) {
+  const ts = new Date().toISOString()
+  let out = text
+  const forkLine = `- **Fork**: ${label || 'session'} @ ${ts}`
+  out = insertRuntimeField(out, 'Fork', forkLine)
+  return { text: out, events: [{ event: 'STATE_FORKED', fields: { fork: label || 'session', timestamp: ts } }] }
+}
+
+function mergeStatePatch(textA, parsedA, textB, parsedB, label) {
+  // Field union: B wins on conflict, except runtime-only fields from A.
+  const fields = Object.assign({}, parsedA.fields, parsedB.fields)
+  const checkboxes = Object.assign({}, parsedA.checkboxes, parsedB.checkboxes)
+  const phases = Object.assign({}, parsedA.phases, parsedB.phases)
+  const patch = {}
+  for (const [k, v] of Object.entries(fields)) {
+    if (['Fork', 'Parked', 'Parked At Stage'].includes(k)) continue
+    patch[k] = v
+  }
+  for (const [slug, mark] of Object.entries(checkboxes)) {
+    // later (B) mark wins unless A completed and B not
+    if (mark === 'x' && parsedB.checkboxes[slug] !== 'x' && parsedB.checkboxes[slug] !== undefined) continue
+    if (mark === 'x' || (parsedB.checkboxes[slug] === undefined)) patch[`checkbox:${slug}`] = mark
+  }
+  let out = textA
+  // apply checkbox marks
+  for (const [key, val] of Object.entries(patch)) {
+    if (key.startsWith('checkbox:')) {
+      const slug = key.slice(9)
+      const re = new RegExp(`^- \\[.\\] ${slug} — `, 'm')
+      if (re.test(out)) out = out.replace(re, `- [${val}] ${slug} — `)
+    } else {
+      out = applyPatch(out, parsedA, { [key]: val })
+    }
+  }
+  return {
+    text: out,
+    events: [{ event: 'STATE_MERGED', fields: { merge: label || 'session', timestamp: new Date().toISOString() } }],
+  }
+}
+
+// ==== M8e: tier -> model routing hint ====
+
+function tierModelHint(tier) {
+  if (tier === 'judgment') return 'frontier (deep reasoning)'
+  if (tier === 'balanced') return 'mid-tier (balanced cost/quality)'
+  if (tier === 'templated') return 'fast (deterministic, low cost)'
+  return 'default'
+}
+
+// ==== M8f: 5-layer rule conflict gate ====
+
+const NEGATION = /\b(never|must not|禁止|不要|no)\b/i
+
+function ruleConflictCheck(layers) {
+  // layers: { org: [rules], team: [...], project: [...], phase: [...], stage: [...] }
+  const conflicts = []
+  const seen = new Map() // normalized text -> [layer, original]
+  const norm = s => String(s).toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, ' ').trim()
+  for (const layer of ['org', 'team', 'project', 'phase', 'stage']) {
+    for (const rule of (layers[layer] || [])) {
+      const n = norm(rule)
+      if (seen.has(n)) {
+        conflicts.push({ type: 'duplicate', a: `${seen.get(n)[0]}: ${seen.get(n)[1]}`, b: `${layer}: ${rule}` })
+      } else {
+        seen.set(n, [layer, rule])
+        // cross-layer contradiction: same core topic with opposite polarity
+        // (strip negations AND permissive verbs so "allow PII export" and
+        // "never export PII" reduce to the same core "pii export")
+        const core = s => {
+          let c = norm(s)
+          c = c.replace(/\b(never|must not|no|don't|dont)\b/g, ' ').trim()
+          c = c.replace(/\b(allow|permit|enable|must|should|always)\b/g, ' ').trim()
+          return c.replace(/\s+/g, ' ').split(' ').sort().join(' ')
+        }
+        const base = core(rule)
+        if (base && base.length > 4) {
+          for (const [ol, or] of Array.from(seen.values())) {
+            if (ol === layer && or === rule) continue // skip self
+            const obase = core(or)
+            if (obase === base && NEGATION.test(rule) !== NEGATION.test(or)) {
+              conflicts.push({ type: 'contradiction', a: `${ol}: ${or}`, b: `${layer}: ${rule}` })
+            }
+          }
+        }
+      }
+    }
+  }
+  return { ok: conflicts.length === 0, conflicts }
+}
+
+function practicesPromote(text, layer, rule) {
+  // append rule to a layer file (team.md default); returns new text
+  return `${String(text || '').replace(/\n?$/, '\n')}- ${rule}\n`
+}
+
+// ==== M8g: goal directive ====
+
+function goalDirective(parsed) {
+  const cur = parsed.fields['Current Stage'] || 'none'
+  const mark = parsed.checkboxes[cur] || ' '
+  const next = nextInScope(parsed, cur)
+  return {
+    current_stage: cur,
+    mark,
+    next_action: mark === '?' ? 'awaiting human approval (ask)' : mark === 'R' ? 'revise stage body' : mark === 'x' || mark === 'S' ? `run ${next || 'complete'}` : `execute ${cur}`,
+    suggest: `aidlc_route -> act -> aidlc_commit`,
+  }
+}
+
+// ==== M8h: depth guidance ====
+
+const DEPTH_GUIDANCE = {
+  minimal: {
+    intent: 'minimal: core ALWAYS stages only; skip conditional stages unless user asks.',
+    artifact: 'minimal: one consolidated artifact per stage; sensor pass required for gate artifacts only.',
+    review: 'minimal: no reviewer round unless requested; rely on gate sensors.',
+  },
+  standard: {
+    intent: 'standard: ALWAYS + conditionally-relevant stages per scope matrix.',
+    artifact: 'standard: full artifact set per stage; sensors run on all produces.',
+    review: 'standard: reviewer round on design/architecture stages (advisory).',
+  },
+  comprehensive: {
+    intent: 'comprehensive: full scope execution incl. conditional stages; ARS ceremony where justified.',
+    artifact: 'comprehensive: complete artifact set + traceability; all sensors green.',
+    review: 'comprehensive: reviewer rounds with 2-round cap; plan-approval gate enforced.',
+  },
+}
+
+function depthGuidance(depth, stage) {
+  const dk = DEPTH_GUIDANCE[depth] ? depth : 'standard'
+  const d = DEPTH_GUIDANCE[dk]
+  const s = STAGES.find(x => x.id === stage)
+  return {
+    depth: dk,
+    stage,
+    phase: s ? s.phase : '',
+    guidance: d,
+  }
+}
 // ==== stateEngine end ====
 
 
@@ -1724,6 +1942,8 @@ function rulesForStage(memoryFiles, stage) {
       const total = Object.keys(st.parsed.checkboxes).length
       const done = Object.values(st.parsed.checkboxes).filter(m => m === 'x' || m === 'S').length
       const phases = Object.entries(st.parsed.phases).map(([k, v]) => `${k}=${v}`).join(' ')
+      // M8g: goal segment — next conductor action for goal-loop integration
+      const goal = goalDirective(st.parsed)
       return [
         `Workflow: ${f['Status']} | Lifecycle: ${f['Lifecycle Phase']}`,
         `Current: ${f['Current Stage']} | Next: ${f['Next Stage']}`,
@@ -1731,6 +1951,7 @@ function rulesForStage(memoryFiles, stage) {
         `Progress: ${done}/${total} stages`,
         `Phases: ${phases}`,
         `Resume: last=${f['Last Completed Stage'] || 'none'} next-action=${f['Next Action'] || 'none'}`,
+        `Goal: ${goal.next_action} — ${goal.suggest}`,
       ].join('\n')
     }
 
@@ -1800,6 +2021,15 @@ function rulesForStage(memoryFiles, stage) {
             } catch (e) { /* layer absent */ }
           }
           directive.rules = rulesForStage(mem, directive.stage)
+          // M8f: 5-layer conflict gate — flag duplicates/contradictions
+          const layersForCheck = {}
+          for (const [layer, name] of layers) {
+            layersForCheck[layer] = (mem[layer] || '').split('\n').filter(l => /^[-*] /.test(l.trim())).map(l => l.trim())
+          }
+          const conflictCheck = ruleConflictCheck(layersForCheck)
+          if (!conflictCheck.ok) directive.conflicts = conflictCheck.conflicts
+          // M8h: depth guidance for the stage
+          directive.depth_guidance = depthGuidance(st.parsed.fields['Depth'] || 'standard', directive.stage).guidance
         }
         return JSON.stringify(directive)
       }))
@@ -1939,20 +2169,21 @@ function rulesForStage(memoryFiles, stage) {
       }))
 
     harness.registerTool(ctx, tool('aidlc_learnings',
-      '§13 learnings ritual (simplified): append a confirmed learning to <space>/memory/project.md and emit RULE_LEARNED.',
-      { text: { type: 'string', required: true }, cwd: { type: 'string' } },
+      '§13 learnings ritual (simplified): append a confirmed learning to <space>/memory/project.md and emit RULE_LEARNED. promote <layer> (org|team|project|phase|stage) writes it to that layer file instead (practices-promote).',
+      { text: { type: 'string', required: true }, layer: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
         const cwd = args.cwd || '.'
         const st = await readState(cwd)
         if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
         const space = st.parsed.fields['Active Space'] || 'dev'
-        const file = `${memoryDir(space)}/project.md`
+        const layer = args.layer || 'project'
+        const file = layer === 'phase' ? `${memoryDir(space)}/phases/active.md` : layer === 'stage' ? `${memoryDir(space)}/stages/current.md` : `${memoryDir(space)}/${layer}.md`
         const target = await fs.resolve(file, { cwd })
         const info = await fs.stat(target)
-        const prev = info ? (await fs.readText(target)).replace(/\n?$/, '\n') : ''
-        await fs.writeText(target, `${prev}## ${new Date().toISOString().slice(0, 10)}\n\n${args.text}\n`)
-        await appendAudit(cwd, 'RULE_LEARNED', { text: args.text })
-        return `RULE_LEARNED: ${file}`
+        const prev = info ? (await fs.readText(target)).replace(/\n?$/, '\n') : `# ${layer} rules\n\n`
+        await fs.writeText(target, practicesPromote(prev, layer, args.text))
+        await appendAudit(cwd, 'RULE_LEARNED', { text: args.text, layer })
+        return `RULE_LEARNED (${layer}): ${file}`
       }))
 
     harness.registerTool(ctx, tool('aidlc_bolt',
@@ -2088,6 +2319,17 @@ function rulesForStage(memoryFiles, stage) {
         const fields = {}
         if (args.text) fields.text = args.text
         if (args.stage) fields.stage = args.stage
+        // M8d: state fork/merge audit actions (STATE_FORKED/MERGED + AUDIT_FORKED/MERGED)
+        if (args.event === 'fork') {
+          await appendAudit(cwd, 'STATE_FORKED', { fork: args.text || 'session' })
+          await appendAudit(cwd, 'AUDIT_FORKED', { fork: args.text || 'session' })
+          return `AUDIT_FORKED: ${args.text || 'session'}`
+        }
+        if (args.event === 'merge') {
+          await appendAudit(cwd, 'STATE_MERGED', { merge: args.text || 'session' })
+          await appendAudit(cwd, 'AUDIT_MERGED', { merge: args.text || 'session' })
+          return `AUDIT_MERGED: ${args.text || 'session'}`
+        }
         await appendAudit(cwd, args.event, fields)
         return `AUDIT_APPENDED: ${args.event}`
       }))
@@ -2108,7 +2350,7 @@ function rulesForStage(memoryFiles, stage) {
       }))
 
     harness.registerTool(ctx, tool('aidlc_resume',
-      'Unpark a parked workflow: remove Parked / Parked At Stage fields and emit WORKFLOW_UNPARKED. The router then continues normally.',
+      'Unpark a parked workflow: remove Parked / Parked At Stage fields and emit WORKFLOW_UNPARKED. When not parked, prints the G25 resume summary (active intent + current stage + suggested route action).',
       { cwd: { type: 'string' } },
       async (args) => {
         const cwd = args.cwd || '.'
@@ -2117,7 +2359,15 @@ function rulesForStage(memoryFiles, stage) {
         const out = unparkPatch(st.text, st.parsed)
         for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
         await writeState(cwd, out.text)
-        return out.events.length ? `UNPARKED at ${st.parsed.fields['Current Stage']}` : 'not parked — nothing to resume'
+        if (out.events.length) return `UNPARKED at ${st.parsed.fields['Current Stage']}`
+        // M8b: G25 active-intent resume summary
+        const space = st.parsed.fields['Active Space'] || 'dev'
+        const regTarget = await fs.resolve(intentsRegistryPath(space), { cwd })
+        const regInfo = await fs.stat(regTarget)
+        const registry = regInfo ? parseIntentsRegistry(await fs.readText(regTarget)) : []
+        const summary = activeIntentSummary(registry, { [String(st.parsed.fields['Intent Label'] || '')]: st.parsed })
+        const goal = goalDirective(st.parsed)
+        return `RESUME: ${st.parsed.fields['Intent Label'] || 'intent'} at ${goal.current_stage} [${goal.mark}] — ${goal.next_action} (${goal.suggest})\nActive: ${summary.length} running intent(s)`
       }))
 
     harness.registerTool(ctx, tool('aidlc_jump',
@@ -2395,19 +2645,19 @@ function rulesForStage(memoryFiles, stage) {
       }))
 
     harness.registerTool(ctx, tool('aidlc_tiers',
-      'Persona tier map (official frontmatter): judgment/balanced/templated -> personas; optionally the lead persona for a stage (model routing hint).',
+      'Persona tier map (official frontmatter): judgment/balanced/templated -> personas with model hints (M8e); optionally the lead persona for a stage.',
       { stage: { type: 'string' } },
       async (args) => {
         if (args.stage) {
           const p = personaForStage(args.stage)
-          return p ? `${args.stage} -> ${p.id} (${p.name}, tier=${p.tier}, domain=${p.domain})` : `unknown stage ${args.stage}`
+          return p ? `${args.stage} -> ${p.id} (${p.name}, tier=${p.tier}, domain=${p.domain}, model=${tierModelHint(p.tier)})` : `unknown stage ${args.stage}`
         }
         const byTier = {}
         for (const p of PERSONAS) {
           byTier[p.tier] = byTier[p.tier] || []
           byTier[p.tier].push(p.id)
         }
-        return Object.entries(byTier).map(([tier, ids]) => `${tier}: ${ids.join(', ')}`).join('\n')
+        return Object.entries(byTier).map(([tier, ids]) => `${tier} (${tierModelHint(tier)}): ${ids.join(', ')}`).join('\n')
       }))
 
     harness.registerTool(ctx, tool('aidlc_config',
@@ -2516,6 +2766,62 @@ function rulesForStage(memoryFiles, stage) {
           return `MOB_MERGED: ${file} (${contributions.length} contributions)`
         }
         return `unknown action ${args.action} (prepare|merge)`
+      }))
+
+    // ── M8a: G23 plugin manifest adapter ────────────────────────────────────────
+
+    harness.registerTool(ctx, tool('aidlc_plugin',
+      'G23 plugin format adapter: parse <path> reads a plugin manifest (frontmatter id/name/version/stages/agents/scopes/sensors/rules) and validates it; snippet <path> emits the DSH preset mapping snippet.',
+      { action: { type: 'string', required: true }, path: { type: 'string', required: true }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const target = await fs.resolve(args.path, { cwd })
+        const info = await fs.stat(target)
+        if (!info) return `NO_MANIFEST: ${args.path}`
+        const text = await fs.readText(target)
+        const manifest = parsePluginManifest(text)
+        if (args.action === 'parse') {
+          if (!manifest.ok) return `MANIFEST_INVALID: ${manifest.error}`
+          return `MANIFEST_OK: ${manifest.name} (${manifest.id} v${manifest.version}) — stages=${manifest.stages.length} agents=${manifest.agents.length} scopes=${manifest.scopes.length} sensors=${manifest.sensors.length} rules=${manifest.rules.length}`
+        }
+        if (args.action === 'snippet') {
+          return pluginToPresetSnippet(manifest)
+        }
+        return `unknown action ${args.action} (parse|snippet)`
+      }))
+
+    // ── M8c: codekb — brownfield knowledge base ────────────────────────────────
+
+    harness.registerTool(ctx, tool('aidlc_codekb',
+      'codekb (brownfield KB): index <repo> <files> writes <space>/codekb/<repo>/index.md entries; query <repo> <term> greps the index (reverse-engineering stage support).',
+      { action: { type: 'string', required: true }, repo: { type: 'string', required: true }, files: { type: 'string' }, term: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        const space = st.parsed.fields['Active Space'] || 'dev'
+        const dir = codekbDir(space, args.repo)
+        const indexPath = codekbIndexPath(space, args.repo)
+        const idxTarget = await fs.resolve(indexPath, { cwd })
+        if (args.action === 'index') {
+          if (!args.files) return 'index requires files (comma-separated paths)'
+          const idxInfo = await fs.stat(idxTarget)
+          const prev = idxInfo ? (await fs.readText(idxTarget)).replace(/\n?$/, '\n') : `# codekb ${args.repo}\n\n`
+          const files = args.files.split(',').map(s => s.trim()).filter(Boolean)
+          const lines = files.map(f => codekbEntry({ path: f, type: f.includes('.') ? f.split('.').pop() : 'file', summary: `indexed at ${new Date().toISOString().slice(0, 10)}`, stage: st.parsed.fields['Current Stage'] || '' }))
+          await fs.writeText(idxTarget, prev + lines.join('\n') + '\n')
+          await appendAudit(cwd, 'ARTIFACT_CREATED', { artifact: 'codekb-index', path: indexPath, repo: args.repo })
+          return `CODEKB_INDEXED: ${indexPath} (${files.length} entries)`
+        }
+        if (args.action === 'query') {
+          if (!args.term) return 'query requires term'
+          const idxInfo = await fs.stat(idxTarget)
+          if (!idxInfo) return `NO_INDEX: ${indexPath}`
+          const text = await fs.readText(idxTarget)
+          const hits = text.split('\n').filter(l => l.toLowerCase().includes(args.term.toLowerCase()))
+          return hits.length ? `CODEKB_HITS (${hits.length}):\n${hits.join('\n')}` : `CODEKB_NO_HITS: ${args.term}`
+        }
+        return `unknown action ${args.action} (index|query)`
       }))
 
     const commands = ctx.get('commands')
