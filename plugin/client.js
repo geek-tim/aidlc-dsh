@@ -55,10 +55,10 @@ return {
         return () => disp()
       }, [])
       const pos = React.useState({ x: 24, y: 80 })[0]
-      const drag = React.useState(null)[0]
+      const drag = React.useState({ x: 0, y: 0 })[0]
       if (!store.open) return null
       const st = store.state
-      const stl = { position: 'fixed', left: pos.x, top: pos.y, width: 360, zIndex: 9999, background: 'var(--dsh-surface, #1e1e2e)', border: '1px solid rgba(128,128,128,.35)', borderRadius: 8, boxShadow: '0 8px 24px rgba(0,0,0,.35)', color: 'var(--dsh-text-primary, #eee)', fontFamily: 'var(--dsh-font, system-ui)', fontSize: 13 }
+      const stl = { position: 'fixed', left: pos.x, top: pos.y, width: 360, zIndex: 9999, pointerEvents: 'auto', background: 'var(--dsh-surface, #1e1e2e)', border: '1px solid rgba(128,128,128,.35)', borderRadius: 8, boxShadow: '0 8px 24px rgba(0,0,0,.35)', color: 'var(--dsh-text-primary, #eee)', fontFamily: 'var(--dsh-font, system-ui)', fontSize: 13 }
       const head = { padding: '8px 12px', cursor: 'move', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid rgba(128,128,128,.2)', userSelect: 'none' }
       const body = { padding: 12, maxHeight: 420, overflowY: 'auto' }
       const onDown = (e) => {
