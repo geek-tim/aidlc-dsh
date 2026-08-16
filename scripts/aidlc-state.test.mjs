@@ -1,4 +1,4 @@
-import { STATE_VERSION, PHASES, STAGES, GATE_ARTIFACTS, defaultState, parseState, stageOrder, gateRequired, auditEntry, EVENTS, auditJson, auditShardPath, routeDirective, reportTransition, applyPatch, SCOPES, stagesForScope, detectScope, hasHumanTurnSince, ARTIFACT_REGISTRY, artifactPath, isArtifactOf, runtimeGraph, requiredSectionsCheck, autonomyModeValid, stageRunnerInfo, memoryDir, knowledgeDir, classifyStateVersion, parkPatch, unparkPatch, jumpResolve, jumpExecute, doctorReport, usageLedgerPath, emptyUsageLedger, foldUsageLedger, swarmPrepare, swarmCheck, swarmFinalize, reviewPath, reviewTransition, worktreeCmd, worktreeEvent, uuidv7, idSuffix, slugify, intentsRegistryPath, intentDirName, appendIntentEntry, parseIntentsRegistry, parseStageFrontmatter, compileStageGraph, validateGraphAgainstStatic, PERSONAS, personaForStage, traceabilityCheck, hasFreshReview, boltStages } from './aidlc-state.mjs'
+import { STATE_VERSION, PHASES, STAGES, GATE_ARTIFACTS, defaultState, parseState, stageOrder, gateRequired, auditEntry, EVENTS, auditJson, auditShardPath, routeDirective, reportTransition, applyPatch, SCOPES, stagesForScope, detectScope, hasHumanTurnSince, ARTIFACT_REGISTRY, artifactPath, isArtifactOf, runtimeGraph, requiredSectionsCheck, autonomyModeValid, stageRunnerInfo, memoryDir, knowledgeDir, classifyStateVersion, parkPatch, unparkPatch, jumpResolve, jumpExecute, doctorReport, usageLedgerPath, emptyUsageLedger, foldUsageLedger, swarmPrepare, swarmCheck, swarmFinalize, reviewPath, reviewTransition, worktreeCmd, worktreeEvent, uuidv7, idSuffix, slugify, intentsRegistryPath, intentDirName, appendIntentEntry, parseIntentsRegistry, parseStageFrontmatter, compileStageGraph, validateGraphAgainstStatic, PERSONAS, personaForStage, traceabilityCheck, hasFreshReview, boltStages, compileStageGraphFull, graphJsonPath, validateGrid, DEPTHS, TEST_STRATEGIES, CONFIG_KEYS, configValid, configPatch, lintCheck, upstreamCoverageCheck, claimsCheck, auditStats, markIntentCompleted, intentStatus } from './aidlc-state.mjs'
 
 let passed = 0, failed = 0
 function check(name, cond) {
@@ -292,6 +292,55 @@ const boltPlan = '---\nbolts:\n  - {no: 1, stages: [3.1, 3.2]}\n  - {no: 2, stag
 check('boltStages bolt1', boltStages(boltPlan, 1).includes('functional-design'))
 check('boltStages bolt2', boltStages(boltPlan, 2).includes('code-generation'))
 check('boltStages fallback', boltStages('', 1).length >= 1)
+
+// ── M5a: full frontmatter compile + grid ─────────────────────────────────────
+const fmFull = { slug: 'requirements-analysis', phase: 'inception', number: '2.3', execution: 'ALWAYS', mode: 'inline', lead_agent: 'aidlc-product-agent', support_agents: [], produces: ['requirements', 'requirements-analysis-questions'], consumes: [{ artifact: 'intent-statement', required: false }], requires_stage: ['approval-handoff'], sensors: ['required-sections'], scopes: ['enterprise', 'feature', 'mvp', 'poc', 'bugfix', 'refactor', 'infra', 'security-patch', 'workshop'], reviewer: 'aidlc-product-lead-agent', reviewer_max_iterations: 2, review_class: 'advisory' }
+const graphFull = compileStageGraphFull({ 'requirements-analysis': fmFull })
+check('compileStageGraphFull consumes', Array.isArray(graphFull[0].consumes) && graphFull[0].consumes[0].artifact === 'intent-statement')
+check('compileStageGraphFull requires_stage', graphFull[0].requires_stage.includes('approval-handoff'))
+check('compileStageGraphFull reviewer', graphFull[0].reviewer === 'aidlc-product-lead-agent')
+check('graphJsonPath', graphJsonPath() === 'aidlc/tools/data/stage-graph.json')
+const gv = validateGrid(graphFull)
+check('validateGrid ok on aligned', gv.ok === true)
+const fmGridBad = Object.assign({}, fmFull, { scopes: ['enterprise'] })
+check('validateGrid flags missing scope', validateGrid(compileStageGraphFull({ 'requirements-analysis': fmGridBad })).ok === false)
+
+// ── M5b: config ──────────────────────────────────────────────────────────────
+check('configValid depth', configValid('depth', 'comprehensive') === true && configValid('depth', 'banana') === false)
+check('configValid test-strategy', configValid('test-strategy', 'minimal') === true)
+check('configValid review', configValid('review', 'true') === true && configValid('review', 'maybe') === false)
+check('configPatch depth field', configPatch('depth', 'minimal')['Depth'] === 'minimal')
+check('configPatch review field', configPatch('review', 'true')['Review Required'] === 'true')
+
+// ── M5d: sensors ─────────────────────────────────────────────────────────────
+check('lintCheck ok', lintCheck('## Section\n\nSome text\n').pass === true)
+check('lintCheck bad camelCase', lintCheck('## Section\n\nmyVarName here\n').pass === false)
+check('lintCheck no headings', lintCheck('plain text no headings').pass === false)
+check('upstreamCoverage full', upstreamCoverageCheck(JSON.stringify({ upstream_ids: ['FR1', 'FR2'], coverage: [{ id: 'FR1', status: 'OK' }, { id: 'FR2', status: 'OK' }] })).pass === true)
+check('upstreamCoverage low', upstreamCoverageCheck(JSON.stringify({ upstream_ids: ['FR1', 'FR2'], coverage: [{ id: 'FR1', status: 'OK' }] })).pass === false)
+check('upstreamCoverage none', upstreamCoverageCheck(JSON.stringify({ upstream_ids: [], coverage: [] })).pass === true)
+check('claimsCheck ok', claimsCheck({ 'dev-agent': ['requirements'] }, ['requirements']).pass === true)
+check('claimsCheck bad claim', claimsCheck({ 'dev-agent': ['nope'] }, ['requirements']).pass === false)
+check('claimsCheck unclaimed produce', claimsCheck({}, ['requirements']).pass === false)
+
+// ── M5e: audit stats ─────────────────────────────────────────────────────────
+const auditSample = [
+  JSON.stringify({ eventType: 'STAGE_STARTED', timestamp: '2026-08-16T10:00:00Z', stage: 'a' }),
+  JSON.stringify({ eventType: 'STAGE_COMPLETED', timestamp: '2026-08-16T10:01:00Z', stage: 'a' }),
+  JSON.stringify({ eventType: 'STAGE_STARTED', timestamp: '2026-08-16T10:02:00Z', stage: 'b' }),
+]
+const as = auditStats(auditSample)
+check('auditStats byEvent', as.byEvent.STAGE_STARTED === 2 && as.byEvent.STAGE_COMPLETED === 1)
+check('auditStats byStage', as.byStage.a === 2 && as.byStage.b === 1)
+check('auditStats total', as.total === 3)
+
+// ── M5g: intents status ──────────────────────────────────────────────────────
+const regList5 = [{ uuid: 'u', slug: 's', dirName: '260816-x', status: 'running' }]
+const completed5 = markIntentCompleted(regList5, '260816-x')
+check('markIntentCompleted sets completed', completed5[0].status === 'completed')
+check('markIntentCompleted preserves others', markIntentCompleted([{ uuid: 'a', slug: 'a', dirName: 'd1', status: 'running' }, { uuid: 'b', slug: 'b', dirName: 'd2', status: 'running' }], 'd1')[1].status === 'running')
+check('intentStatus found', intentStatus(regList5, '260816-x') === 'running')
+check('intentStatus missing', intentStatus(regList5, 'nope') === null)
 
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

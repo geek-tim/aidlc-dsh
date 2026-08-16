@@ -1096,7 +1096,137 @@ function boltStages(boltPlanText, boltNo) {
   }
   return out.map(n => { const s = STAGES.find(x => x.number === n); return s ? s.id : n })
 }
+
+// ==== M5a: full frontmatter compile — consumes/requires_stage/sensors + grid ====
+
+function compileStageGraphFull(frontmatters) {
+  const out = []
+  for (const [slug, fm] of Object.entries(frontmatters)) {
+    if (!fm || fm.slug !== slug) continue
+    out.push({
+      slug,
+      number: fm.number || '',
+      name: fm.name || slug,
+      phase: fm.phase || '',
+      execution: fm.execution || 'CONDITIONAL',
+      condition: fm.condition || '',
+      mode: fm.mode || 'inline',
+      lead_agent: fm.lead_agent || 'aidlc-product-agent',
+      support_agents: fm.support_agents || [],
+      produces: fm.produces || [],
+      consumes: fm.consumes || [],
+      requires_stage: fm.requires_stage || [],
+      sensors: fm.sensors || [],
+      scopes: fm.scopes || [],
+      reviewer: fm.reviewer || '',
+      reviewer_max_iterations: fm.reviewer_max_iterations || 2,
+      review_class: fm.review_class || 'advisory',
+    })
+  }
+  return out.sort((a, b) => stageOrder(a.slug) - stageOrder(b.slug))
+}
+
+function graphJsonPath() { return 'aidlc/tools/data/stage-graph.json' }
+
+function validateGrid(graph) {
+  const issues = []
+  for (const g of graph) {
+    const scopes = g.scopes || []
+    for (const scope of SCOPES) {
+      const staticHas = (SCOPE_STAGES[g.slug] || []).includes(scope)
+      const fmHas = scopes.includes(scope)
+      if (staticHas && !fmHas) issues.push(`${g.slug}: static grid EXECUTEs scope ${scope} but frontmatter omits it`)
+      if (!staticHas && fmHas) issues.push(`${g.slug}: frontmatter declares scope ${scope} but static grid skips it`)
+    }
+  }
+  return { ok: issues.length === 0, issues }
+}
+
+// ==== M5b: depth / test-strategy / review config ====
+
+const DEPTHS = ['minimal', 'standard', 'comprehensive']
+const TEST_STRATEGIES = ['minimal', 'standard', 'comprehensive']
+const CONFIG_KEYS = ['depth', 'test-strategy', 'review']
+
+function configValid(key, value) {
+  if (key === 'depth') return DEPTHS.includes(String(value).toLowerCase())
+  if (key === 'test-strategy') return TEST_STRATEGIES.includes(String(value).toLowerCase())
+  if (key === 'review') return ['true', 'false'].includes(String(value).toLowerCase())
+  return false
+}
+
+function configPatch(key, value) {
+  if (!CONFIG_KEYS.includes(key)) throw new Error(`unknown config key ${key} (depth|test-strategy|review)`)
+  const v = key === 'review' ? String(value).toLowerCase() : String(value).toLowerCase()
+  const field = key === 'depth' ? 'Depth' : key === 'test-strategy' ? 'Test Strategy' : 'Review Required'
+  return { [field]: v === 'true' ? 'true' : v === 'false' ? 'false' : v }
+}
+
+// ==== M5d: additional sensors — linter / upstream-coverage / claim-sources ====
+
+function lintCheck(text) {
+  const issues = []
+  const headings = Array.from(String(text || '').matchAll(/^#{1,4} (.+)$/gm)).map(m => m[1])
+  if (headings.length === 0) issues.push('no headings found')
+  const badNames = Array.from(String(text || '').matchAll(/([A-Z][a-z]+[A-Z]\w*)/g)).map(m => m[1])
+  if (badNames.length) issues.push(`camelCase identifiers should be kebab-case: ${badNames.slice(0, 5).join(', ')}`)
+  const trailing = String(text || '').match(/[ \t]+$/m)
+  if (trailing) issues.push('trailing whitespace')
+  return { pass: issues.length === 0, issues }
+}
+
+function upstreamCoverageCheck(jsonText) {
+  let obj = null
+  try { obj = JSON.parse(String(jsonText || '')) } catch (e) { return { pass: false, coverage: 0, reason: 'invalid json' } }
+  const upstream = Array.isArray(obj.upstream_ids) ? obj.upstream_ids : []
+  const coverage = Array.isArray(obj.coverage) ? obj.coverage : []
+  if (upstream.length === 0) return { pass: true, coverage: 1, reason: 'no upstream requirements' }
+  const covered = upstream.filter(id => coverage.some(c => c.id === id && c.status === 'OK')).length
+  const ratio = covered / upstream.length
+  return { pass: ratio >= 0.8, coverage: ratio, reason: `${covered}/${upstream.length} upstream OK` }
+}
+
+function claimsCheck(claims, produces) {
+  const issues = []
+  for (const [claim, files] of Object.entries(claims || {})) {
+    for (const f of Array.isArray(files) ? files : []) {
+      if (!produces.includes(f)) issues.push(`${claim} claimed ${f} which is not a declared produce`)
+    }
+  }
+  const produced = produces.length
+  const claimed = new Set(Object.values(claims || {}).flat())
+  const unclaimed = produces.filter(p => !claimed.has(p))
+  if (unclaimed.length) issues.push(`produces without claims: ${unclaimed.join(', ')}`)
+  return { pass: issues.length === 0, issues, produced, claimed: claimed.size }
+}
+
+// ==== M5e: audit query layer ====
+
+function auditStats(lines) {
+  const byEvent = {}
+  const byStage = {}
+  for (const line of lines || []) {
+    let e = null
+    try { e = JSON.parse(line) } catch (err) { e = null }
+    if (!e || !e.eventType) continue
+    byEvent[e.eventType] = (byEvent[e.eventType] || 0) + 1
+    if (e.stage) byStage[e.stage] = (byStage[e.stage] || 0) + 1
+  }
+  return { byEvent, byStage, total: (lines || []).length }
+}
+
+// ==== M5g: intents status ====
+
+function markIntentCompleted(list, dirName) {
+  return (list || []).map(e => e.dirName === dirName ? Object.assign({}, e, { status: 'completed' }) : e)
+}
+
+function intentStatus(list, dirName) {
+  const e = (list || []).find(x => x.dirName === dirName)
+  return e ? e.status : null
+}
 // ==== stateEngine end ====
+
 
 
 
@@ -1356,6 +1486,22 @@ function boltStages(boltPlanText, boltNo) {
         const rec2 = await recordPath(after.parsed, '')
         await fs.writeText(await fs.resolve(`${rec2}/runtime-graph.json`, { cwd }), JSON.stringify(runtimeGraph(after.parsed), null, 2) + '\n')
         const mark = parseState(out.text).checkboxes[args.stage]
+        // M5g: workflow completion marks the intent row completed in the registry
+        if (out.events.some(e => e.event === 'WORKFLOW_COMPLETED')) {
+          const space = after.parsed.fields['Active Space'] || 'dev'
+          const slug = slugify(after.parsed.fields['Intent Label'] || 'intent')
+          const regFile = intentsRegistryPath(space)
+          const regTarget = await fs.resolve(regFile, { cwd })
+          const regInfo = await fs.stat(regTarget)
+          if (regInfo) {
+            const regList = parseIntentsRegistry(await fs.readText(regTarget))
+            const row = regList.find(e => e.slug === slug || e.dirName === slug)
+            if (row) {
+              const updated = markIntentCompleted(regList, row.dirName)
+              await fs.writeText(regTarget, JSON.stringify(updated, null, 2) + '\n')
+            }
+          }
+        }
         return `COMMITTED: ${args.stage} [${mark}] via ${args.result}; events: ${out.events.map(e => e.event).join(', ')}`
       }))
 
@@ -1378,20 +1524,42 @@ function boltStages(boltPlanText, boltNo) {
       }))
 
     harness.registerTool(ctx, tool('aidlc_sensor',
-      'Run a deterministic sensor on a produced artifact. required-sections: >=2 H2 headings; unit-of-work-dependency needs a fenced yaml units: edge block; traceability.json runs the traceability sensor (coverage/upstream/status/ID check).',
-      { artifact: { type: 'string', required: true }, path: { type: 'string', required: true }, cwd: { type: 'string' } },
+      'Run a deterministic sensor on a produced artifact. Sensors: required-sections (>=2 H2; unit-of-work-dependency needs acyclic units yaml), traceability (coverage/upstream/status), linter (headings/kebab-case/trailing), upstream-coverage (upstream OK ratio), claims (declared produces vs claims).',
+      { artifact: { type: 'string', required: true }, path: { type: 'string', required: true }, claims: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
         const cwd = args.cwd || '.'
         const target = await fs.resolve(args.path, { cwd })
         const info = await fs.stat(target)
         if (!info) return 'NO_ARTIFACT'
         const text = await fs.readText(target)
-        const sensor = args.artifact === 'traceability.json' ? 'traceability' : 'required-sections'
+        let sensor = args.artifact === 'traceability.json' ? 'traceability' : 'required-sections'
+        if (args.artifact === 'linter' || args.artifact === 'lint') sensor = 'linter'
+        if (args.artifact === 'upstream-coverage') sensor = 'upstream-coverage'
+        if (args.artifact === 'claims') sensor = 'claims'
         await appendAudit(cwd, 'SENSOR_FIRED', { artifact: args.artifact, sensor })
         if (sensor === 'traceability') {
           const r = traceabilityCheck(text)
           await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, reason: r.reason })
           return r.pass ? `SENSOR_PASSED: ${args.artifact} (${r.reason})` : `SENSOR_FAILED: ${args.artifact} (${r.reason})${r.gaps.length ? ` gaps=[${r.gaps.join(',')}]` : ''}${r.orphans.length ? ` orphans=[${r.orphans.join(',')}]` : ''}`
+        }
+        if (sensor === 'linter') {
+          const r = lintCheck(text)
+          await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, issues: r.issues.length })
+          return r.pass ? `SENSOR_PASSED: ${args.artifact} (linter clean)` : `SENSOR_FAILED: ${args.artifact} (linter: ${r.issues.join('; ')})`
+        }
+        if (sensor === 'upstream-coverage') {
+          const r = upstreamCoverageCheck(text)
+          await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, coverage: r.coverage })
+          return r.pass ? `SENSOR_PASSED: ${args.artifact} (coverage=${(r.coverage * 100).toFixed(0)}%)` : `SENSOR_FAILED: ${args.artifact} (coverage=${(r.coverage * 100).toFixed(0)}% — ${r.reason})`
+        }
+        if (sensor === 'claims') {
+          let claims = {}
+          try { claims = JSON.parse(args.claims || '{}') } catch (e) { /* empty */ }
+          const st = await readState(cwd)
+          const produces = st ? (ARTIFACT_REGISTRY[st.parsed.fields['Current Stage']] || []) : []
+          const r = claimsCheck(claims, produces)
+          await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, produced: r.produced, claimed: r.claimed })
+          return r.pass ? `SENSOR_PASSED: ${args.artifact} (${r.claimed}/${r.produced} claimed)` : `SENSOR_FAILED: ${args.artifact} (${r.issues.join('; ')})`
         }
         const r = requiredSectionsCheck(text, args.artifact)
         await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor: 'required-sections', h2_count: r.h2_count, edge_block: r.edge_block })
@@ -1493,13 +1661,33 @@ function boltStages(boltPlanText, boltNo) {
       }))
 
     harness.registerTool(ctx, tool('aidlc_audit',
-      'Append a JSON audit event (official taxonomy, e.g. STAGE_SKIPPED, DECISION_RECORDED, HUMAN_TURN). Audit-first; never skips the log.',
+      'Append a JSON audit event (official taxonomy, e.g. STAGE_SKIPPED, DECISION_RECORDED, HUMAN_TURN) or query: list (recent events), stats (by event/stage counts), by-stage <stage>. Audit-first; never skips the log.',
       { event: { type: 'string', required: true }, text: { type: 'string' }, stage: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
+        const cwd = args.cwd || '.'
+        if (args.event === 'list') {
+          const lines = await readAuditLines(cwd)
+          const n = parseInt(args.text || '10', 10)
+          return lines.slice(-n).map(l => { try { const e = JSON.parse(l); return `${e.eventType} ${e.stage || ''} ${(e.timestamp || '').slice(11, 19)}` } catch (err) { return l } }).join('\n') || '(empty)'
+        }
+        if (args.event === 'stats') {
+          const lines = await readAuditLines(cwd)
+          const s = auditStats(lines)
+          const ev = Object.entries(s.byEvent).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}: ${v}`).join('\n')
+          return `AUDIT_STATS: ${s.total} events\n${ev}`
+        }
+        if (args.event === 'by-stage') {
+          const lines = await readAuditLines(cwd)
+          const s = auditStats(lines)
+          const stage = args.stage || args.text
+          if (!stage) return 'by-stage requires stage'
+          const events = lines.filter(l => { try { const e = JSON.parse(l); return e.stage === stage } catch (err) { return false } }).map(l => { try { const e = JSON.parse(l); return `${e.eventType} ${(e.timestamp || '').slice(11, 19)}` } catch (err) { return l } })
+          return `STAGE ${stage}: ${s.byStage[stage] || 0} events\n${events.join('\n') || '(none)'}`
+        }
         const fields = {}
         if (args.text) fields.text = args.text
         if (args.stage) fields.stage = args.stage
-        await appendAudit(args.cwd || '.', args.event, fields)
+        await appendAudit(cwd, args.event, fields)
         return `AUDIT_APPENDED: ${args.event}`
       }))
 
@@ -1710,7 +1898,7 @@ function boltStages(boltPlanText, boltNo) {
     // ── M4 tools: intents registry, graph compile, tiers, traceability, freshness ──
 
     harness.registerTool(ctx, tool('aidlc_intents',
-      'Intent registry (official aidlc/spaces/<space>/intents.json): list | json | check — UUIDv7 rows {uuid, slug, dirName, scope, repos, status}.',
+      'Intent registry (official aidlc/spaces/<space>/intents.json): list | json | check | status <dirName> | complete <dirName> — UUIDv7 rows {uuid, slug, dirName, scope, repos, status}.',
       { action: { type: 'string' }, space: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
         const cwd = args.cwd || '.'
@@ -1724,6 +1912,19 @@ function boltStages(boltPlanText, boltNo) {
           const bad = list.filter(e => !e.uuid || !/^[0-9a-f]{8}-[0-9a-f]{4}-7/.test(e.uuid) || !e.slug || !e.dirName)
           return bad.length ? `REGISTRY_ISSUES: ${bad.length} malformed rows` : `REGISTRY_OK: ${list.length} intents`
         }
+        if (args.action === 'status' || args.action === 'complete') {
+          const st = await readState(cwd)
+          const label = st ? st.parsed.fields['Intent Label'] : null
+          if (!label) return 'NO_STATE: cannot resolve intent label'
+          // match the registry row by slugified label (registry dirName is slug-form)
+          const slug = slugify(label)
+          const row = list.find(e => e.slug === slug || e.dirName === slug)
+          if (!row) return `unknown intent (label=${label}, slug=${slug})`
+          if (args.action === 'status') return `${row.dirName}: ${row.status}`
+          const updated = markIntentCompleted(list, row.dirName)
+          await fs.writeText(target, JSON.stringify(updated, null, 2) + '\n')
+          return `INTENT_COMPLETED: ${row.dirName}`
+        }
         const st = await readState(cwd)
         const active = st ? st.parsed.fields['Intent Label'] : null
         const lines = list.map(e => `${e.dirName} ${e.status === 'running' ? '*' : ' '} ${e.slug} (${e.scope})`)
@@ -1731,7 +1932,7 @@ function boltStages(boltPlanText, boltNo) {
       }))
 
     harness.registerTool(ctx, tool('aidlc_graph',
-      'Stage frontmatter compiler (Variant A3 lite): compile (parse vendored stage mds -> graph) or validate (drift vs static STAGES/ARTIFACT_REGISTRY).',
+      'Stage frontmatter compiler: compile (parse vendored stage mds -> full graph, persist aidlc/tools/data/stage-graph.json), validate (drift vs static STAGES/ARTIFACT_REGISTRY), or validate-grid (scope grid drift).',
       { action: { type: 'string', required: true }, stageDir: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
         const cwd = args.cwd || '.'
@@ -1753,15 +1954,24 @@ function boltStages(boltPlanText, boltNo) {
           } catch (err) { /* phase dir absent */ }
         }
         if (args.action === 'compile') {
-          const graph = compileStageGraph(frontmatters)
-          return JSON.stringify(graph, null, 2)
+          const graph = compileStageGraphFull(frontmatters)
+          const file = graphJsonPath()
+          const target = await fs.resolve(file, { cwd })
+          await fs.writeText(target, JSON.stringify(graph, null, 2) + '\n')
+          await appendAudit(cwd, 'RECOMPOSED', { graph: graph.length, path: file })
+          return `GRAPH_WRITTEN: ${file} (${graph.length} stages)`
         }
         if (args.action === 'validate') {
-          const graph = compileStageGraph(frontmatters)
+          const graph = compileStageGraphFull(frontmatters)
           const r = validateGraphAgainstStatic(graph)
           return r.ok ? `GRAPH_OK: ${graph.length} stages aligned with static tables` : `GRAPH_DRIFT (${r.issues.length}):\n- ${r.issues.join('\n- ')}`
         }
-        return `unknown action ${args.action} (compile|validate)`
+        if (args.action === 'validate-grid') {
+          const graph = compileStageGraphFull(frontmatters)
+          const r = validateGrid(graph)
+          return r.ok ? `GRID_OK: ${graph.length} stages scope-aligned` : `GRID_DRIFT (${r.issues.length}):\n- ${r.issues.join('\n- ')}`
+        }
+        return `unknown action ${args.action} (compile|validate|validate-grid)`
       }))
 
     harness.registerTool(ctx, tool('aidlc_tiers',
@@ -1778,6 +1988,30 @@ function boltStages(boltPlanText, boltNo) {
           byTier[p.tier].push(p.id)
         }
         return Object.entries(byTier).map(([tier, ids]) => `${tier}: ${ids.join(', ')}`).join('\n')
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_config',
+      'Workflow config: get (depth/test-strategy/review) or set <key> <value> (depth minimal|standard|comprehensive, test-strategy minimal|standard|comprehensive, review true|false).',
+      { action: { type: 'string', required: true }, key: { type: 'string' }, value: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        if (args.action === 'get') {
+          const f = st.parsed.fields
+          return `depth=${f['Depth'] || 'standard'} test-strategy=${f['Test Strategy'] || 'standard'} review=${f['Review Required'] || 'false'}`
+        }
+        if (args.action === 'set') {
+          if (!args.key || !args.value) return 'set requires key + value'
+          const key = args.key.toLowerCase()
+          if (!configValid(key, args.value)) return `REJECTED: invalid ${key}=${args.value} (depth/test-strategy: minimal|standard|comprehensive; review: true|false)`
+          const patch = configPatch(key, args.value)
+          const ev = key === 'depth' ? 'DEPTH_CHANGED' : key === 'test-strategy' ? 'TEST_STRATEGY_CHANGED' : 'SCOPE_CHANGED'
+          await appendAudit(cwd, ev, { key, value: args.value })
+          await writeState(cwd, applyPatch(st.text, st.parsed, patch))
+          return `CONFIG_SET: ${key}=${args.value}`
+        }
+        return `unknown action ${args.action} (get|set)`
       }))
 
     const commands = ctx.get('commands')
@@ -1809,10 +2043,10 @@ function boltStages(boltPlanText, boltNo) {
         })
       }
 
-      register('aidlc', 'AIDLC workflow control: report, status, route, commit, next, gate, intent, park, resume, jump, doctor, version, usage, review, swarm, worktree, scope, intents, tiers.', 'report | status [stage] | route | commit <stage> <result> [reason] | next <stage> | gate <phase> | scope <text> | intent <space> <label> [scope] | park [reason] | resume | jump <resolve|execute> <stage> [direction] | doctor | version | usage [stage] | review <request|complete> <stage> [verdict] [round] | swarm <prepare|check|finalize> ... | worktree <list|status|create|merge|discard> [name] | intents [space] | tiers [stage]', async (cwd, raw) => {
+      register('aidlc', 'AIDLC workflow control: report, status, route, commit, next, gate, intent, park, resume, jump, doctor, version, usage, review, swarm, worktree, scope, intents, tiers, config, audit.', 'report | status [stage] | route | commit <stage> <result> [reason] | next <stage> | gate <phase> | scope <text> | intent <space> <label> [scope] | park [reason] | resume | jump <resolve|execute> <stage> [direction] | doctor | version | usage [stage] | review <request|complete> <stage> [verdict] [round] | swarm <prepare|check|finalize> ... | worktree <list|status|create|merge|discard> [name] | intents [space] | tiers [stage] | config [get|set <key> <value>] | audit [stats|by-stage <stage>|N]', async (cwd, raw) => {
         const args = raw.trim().split(/\s+/).filter(Boolean)
         const sub = (args[0] || 'report').toLowerCase()
-        const usage = 'usage: /aidlc report | status [stage] | route | commit <stage> <result> [reason] | next <stage> | gate <phase> | scope <text> | intent <space> <label> [scope] | park [reason] | resume | jump <resolve|execute> <stage> [direction] | doctor | version | usage [stage] | review <request|complete> <stage> [verdict] [round] | swarm <prepare|check|finalize> ... | worktree <list|status|create|merge|discard> [name] | intents [space] | tiers [stage]'
+        const usage = 'usage: /aidlc report | status [stage] | route | commit <stage> <result> [reason] | next <stage> | gate <phase> | scope <text> | intent <space> <label> [scope] | park [reason] | resume | jump <resolve|execute> <stage> [direction] | doctor | version | usage [stage] | review <request|complete> <stage> [verdict] [round] | swarm <prepare|check|finalize> ... | worktree <list|status|create|merge|discard> [name] | intents [space] | tiers [stage] | config [get|set <key> <value>] | audit [stats|by-stage <stage>|N]'
         if (sub === 'report') return reportText(cwd)
         if (sub === 'status') return stageStatusText(cwd, args[1])
         if (sub === 'route') {
@@ -1947,6 +2181,39 @@ function boltStages(boltPlanText, boltNo) {
             byTier[p.tier].push(p.id)
           }
           return Object.entries(byTier).map(([tier, ids]) => `${tier}: ${ids.join(', ')}`).join('\n')
+        }
+        if (sub === 'config') {
+          const st = await readState(cwd)
+          if (!st) return 'NO_STATE: run /aidlc intent first.'
+          if (args[1] === 'get' || !args[1]) {
+            const f = st.parsed.fields
+            return `depth=${f['Depth'] || 'standard'} test-strategy=${f['Test Strategy'] || 'standard'} review=${f['Review Required'] || 'false'}`
+          }
+          if (args[1] === 'set' && args[2] && args[3]) {
+            const key = args[2].toLowerCase()
+            if (!configValid(key, args[3])) return `REJECTED: invalid ${key}=${args[3]}`
+            const patch = configPatch(key, args[3])
+            const ev = key === 'depth' ? 'DEPTH_CHANGED' : key === 'test-strategy' ? 'TEST_STRATEGY_CHANGED' : 'SCOPE_CHANGED'
+            await appendAudit(cwd, ev, { key, value: args[3] })
+            await writeState(cwd, applyPatch(st.text, st.parsed, patch))
+            return `CONFIG_SET: ${key}=${args[3]}`
+          }
+          return `usage: /aidlc config [get|set <key> <value>]`
+        }
+        if (sub === 'audit') {
+          const lines = await readAuditLines(cwd)
+          if (args[1] === 'stats') {
+            const s = auditStats(lines)
+            const ev = Object.entries(s.byEvent).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}: ${v}`).join('\n')
+            return `AUDIT_STATS: ${s.total} events\n${ev}`
+          }
+          if (args[1] === 'by-stage' && args[2]) {
+            const events = lines.filter(l => { try { const e = JSON.parse(l); return e.stage === args[2] } catch (err) { return false } }).map(l => { try { const e = JSON.parse(l); return `${e.eventType} ${(e.timestamp || '').slice(11, 19)}` } catch (err) { return l } })
+            return `STAGE ${args[2]}: ${events.length} events\n${events.join('\n') || '(none)'}`
+          }
+          const n = parseInt(args[1] || '10', 10)
+          const tail = lines.slice(-n).map(l => { try { const e = JSON.parse(l); return `${e.eventType} ${e.stage || ''} ${(e.timestamp || '').slice(11, 19)}` } catch (err) { return l } })
+          return `AUDIT_TAIL (${tail.length}):\n${tail.join('\n') || '(empty)'}`
         }
         return `unknown subcommand "${sub}". ${usage}`
       })

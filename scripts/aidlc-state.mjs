@@ -1093,4 +1093,133 @@ export function boltStages(boltPlanText, boltNo) {
   }
   return out.map(n => { const s = STAGES.find(x => x.number === n); return s ? s.id : n })
 }
+
+// ==== M5a: full frontmatter compile — consumes/requires_stage/sensors + grid ====
+
+export function compileStageGraphFull(frontmatters) {
+  const out = []
+  for (const [slug, fm] of Object.entries(frontmatters)) {
+    if (!fm || fm.slug !== slug) continue
+    out.push({
+      slug,
+      number: fm.number || '',
+      name: fm.name || slug,
+      phase: fm.phase || '',
+      execution: fm.execution || 'CONDITIONAL',
+      condition: fm.condition || '',
+      mode: fm.mode || 'inline',
+      lead_agent: fm.lead_agent || 'aidlc-product-agent',
+      support_agents: fm.support_agents || [],
+      produces: fm.produces || [],
+      consumes: fm.consumes || [],
+      requires_stage: fm.requires_stage || [],
+      sensors: fm.sensors || [],
+      scopes: fm.scopes || [],
+      reviewer: fm.reviewer || '',
+      reviewer_max_iterations: fm.reviewer_max_iterations || 2,
+      review_class: fm.review_class || 'advisory',
+    })
+  }
+  return out.sort((a, b) => stageOrder(a.slug) - stageOrder(b.slug))
+}
+
+export function graphJsonPath() { return 'aidlc/tools/data/stage-graph.json' }
+
+export function validateGrid(graph) {
+  const issues = []
+  for (const g of graph) {
+    const scopes = g.scopes || []
+    for (const scope of SCOPES) {
+      const staticHas = (SCOPE_STAGES[g.slug] || []).includes(scope)
+      const fmHas = scopes.includes(scope)
+      if (staticHas && !fmHas) issues.push(`${g.slug}: static grid EXECUTEs scope ${scope} but frontmatter omits it`)
+      if (!staticHas && fmHas) issues.push(`${g.slug}: frontmatter declares scope ${scope} but static grid skips it`)
+    }
+  }
+  return { ok: issues.length === 0, issues }
+}
+
+// ==== M5b: depth / test-strategy / review config ====
+
+export const DEPTHS = ['minimal', 'standard', 'comprehensive']
+export const TEST_STRATEGIES = ['minimal', 'standard', 'comprehensive']
+export const CONFIG_KEYS = ['depth', 'test-strategy', 'review']
+
+export function configValid(key, value) {
+  if (key === 'depth') return DEPTHS.includes(String(value).toLowerCase())
+  if (key === 'test-strategy') return TEST_STRATEGIES.includes(String(value).toLowerCase())
+  if (key === 'review') return ['true', 'false'].includes(String(value).toLowerCase())
+  return false
+}
+
+export function configPatch(key, value) {
+  if (!CONFIG_KEYS.includes(key)) throw new Error(`unknown config key ${key} (depth|test-strategy|review)`)
+  const v = key === 'review' ? String(value).toLowerCase() : String(value).toLowerCase()
+  const field = key === 'depth' ? 'Depth' : key === 'test-strategy' ? 'Test Strategy' : 'Review Required'
+  return { [field]: v === 'true' ? 'true' : v === 'false' ? 'false' : v }
+}
+
+// ==== M5d: additional sensors — linter / upstream-coverage / claim-sources ====
+
+export function lintCheck(text) {
+  const issues = []
+  const headings = Array.from(String(text || '').matchAll(/^#{1,4} (.+)$/gm)).map(m => m[1])
+  if (headings.length === 0) issues.push('no headings found')
+  const badNames = Array.from(String(text || '').matchAll(/([A-Z][a-z]+[A-Z]\w*)/g)).map(m => m[1])
+  if (badNames.length) issues.push(`camelCase identifiers should be kebab-case: ${badNames.slice(0, 5).join(', ')}`)
+  const trailing = String(text || '').match(/[ \t]+$/m)
+  if (trailing) issues.push('trailing whitespace')
+  return { pass: issues.length === 0, issues }
+}
+
+export function upstreamCoverageCheck(jsonText) {
+  let obj = null
+  try { obj = JSON.parse(String(jsonText || '')) } catch (e) { return { pass: false, coverage: 0, reason: 'invalid json' } }
+  const upstream = Array.isArray(obj.upstream_ids) ? obj.upstream_ids : []
+  const coverage = Array.isArray(obj.coverage) ? obj.coverage : []
+  if (upstream.length === 0) return { pass: true, coverage: 1, reason: 'no upstream requirements' }
+  const covered = upstream.filter(id => coverage.some(c => c.id === id && c.status === 'OK')).length
+  const ratio = covered / upstream.length
+  return { pass: ratio >= 0.8, coverage: ratio, reason: `${covered}/${upstream.length} upstream OK` }
+}
+
+export function claimsCheck(claims, produces) {
+  const issues = []
+  for (const [claim, files] of Object.entries(claims || {})) {
+    for (const f of Array.isArray(files) ? files : []) {
+      if (!produces.includes(f)) issues.push(`${claim} claimed ${f} which is not a declared produce`)
+    }
+  }
+  const produced = produces.length
+  const claimed = new Set(Object.values(claims || {}).flat())
+  const unclaimed = produces.filter(p => !claimed.has(p))
+  if (unclaimed.length) issues.push(`produces without claims: ${unclaimed.join(', ')}`)
+  return { pass: issues.length === 0, issues, produced, claimed: claimed.size }
+}
+
+// ==== M5e: audit query layer ====
+
+export function auditStats(lines) {
+  const byEvent = {}
+  const byStage = {}
+  for (const line of lines || []) {
+    let e = null
+    try { e = JSON.parse(line) } catch (err) { e = null }
+    if (!e || !e.eventType) continue
+    byEvent[e.eventType] = (byEvent[e.eventType] || 0) + 1
+    if (e.stage) byStage[e.stage] = (byStage[e.stage] || 0) + 1
+  }
+  return { byEvent, byStage, total: (lines || []).length }
+}
+
+// ==== M5g: intents status ====
+
+export function markIntentCompleted(list, dirName) {
+  return (list || []).map(e => e.dirName === dirName ? Object.assign({}, e, { status: 'completed' }) : e)
+}
+
+export function intentStatus(list, dirName) {
+  const e = (list || []).find(x => x.dirName === dirName)
+  return e ? e.status : null
+}
 // ==== stateEngine end ====
