@@ -1764,4 +1764,217 @@ export function depthGuidance(depth, stage) {
     guidance: d,
   }
 }
+
+// ==== A2: runtime-graph deepening — official RuntimeStage/RuntimeSummary ====
+
+const MEMORY_HEADING_KEYS = {
+  '## Interpretations': 'interpretations',
+  '## Deviations': 'deviations',
+  '## Tradeoffs': 'tradeoffs',
+  '## Open questions': 'open_questions',
+}
+
+/** Official parseMemoryHeadings: count non-blank non-quote non-comment lines under the four §13 headings. */
+export function parseMemoryHeadings(raw) {
+  const counts = { interpretations: 0, deviations: 0, tradeoffs: 0, open_questions: 0 }
+  if (typeof raw !== 'string') throw new Error(`parseMemoryHeadings expected string, got ${typeof raw}`)
+  const normalized = String(raw).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
+  let current = null
+  let inFence = false
+  for (const line of normalized.split('\n')) {
+    if (/^```/.test(line)) { inFence = !inFence; continue }
+    if (inFence) continue
+    if (line in MEMORY_HEADING_KEYS) { current = MEMORY_HEADING_KEYS[line]; continue }
+    if (/^## /.test(line)) { current = null; continue }
+    if (current === null) continue
+    const trimmed = line.trim()
+    if (trimmed === '') continue
+    if (/^>/.test(trimmed)) continue
+    if (/^<!--.*-->$/.test(trimmed)) continue
+    counts[current]++
+  }
+  return { ...counts, total: counts.interpretations + counts.deviations + counts.tradeoffs + counts.open_questions }
+}
+
+/** 8-hex sensor correlator (official fire_id). */
+export function fireId() {
+  return Math.floor(Math.random() * 0x100000000).toString(16).padStart(8, '0')
+}
+
+/**
+ * Official RuntimeStage row (single-instance form; instances left for Bolt
+ * runs). outcome derived from the checkbox mark: [x] approved, [R]/[?]/[-] pending.
+ */
+export function runtimeStageRow(parsed, stage, opts = {}) {
+  const mark = parsed.checkboxes[stage.id] || ' '
+  const outcome = mark === 'x' ? 'approved' : mark === 'S' ? 'pending' : mark === ' ' ? 'pending' : 'pending'
+  return {
+    stage_slug: stage.id,
+    started_at: opts.startedAt || null,
+    completed_at: mark === 'x' ? (opts.completedAt || null) : null,
+    agent: opts.agent || (parsed.fields['Active Agent'] || null),
+    memory_path: opts.memoryPath || null,
+    memory_entries: opts.memoryEntries !== undefined ? opts.memoryEntries : null,
+    memory_breakdown: opts.memoryBreakdown || null,
+    sensor_firings: opts.sensorFirings || [],
+    outcome,
+    learnings_captured: mark === 'x' ? (opts.learnings || { from_orchestrator: 0, from_user_addition: 0 }) : null,
+  }
+}
+
+/** Full official-shape runtime graph: workflow meta + deep stage rows. */
+export function runtimeGraphFull(parsed, opts = {}) {
+  return {
+    workflow_id: opts.workflowId || (parsed.fields['Start Date'] || new Date().toISOString()),
+    scope: parsed.fields['Scope'] || 'mvp',
+    started_at: parsed.fields['Start Date'] || '',
+    status: parsed.fields['Status'] || 'Running',
+    stages: STAGES.map(s => runtimeStageRow(parsed, s, {
+      startedAt: opts.startedAt && opts.startedAt[s.id],
+      completedAt: opts.completedAt && opts.completedAt[s.id],
+      memoryPath: opts.memoryPath && opts.memoryPath[s.id],
+      memoryEntries: opts.memoryEntries && opts.memoryEntries[s.id],
+      memoryBreakdown: opts.memoryBreakdown && opts.memoryBreakdown[s.id],
+      sensorFirings: opts.sensorFirings && opts.sensorFirings[s.id],
+      learnings: opts.learnings && opts.learnings[s.id],
+    })),
+  }
+}
+
+/** durationMinutes: official formula — null while in progress or on bad/negative span. */
+export function durationMinutes(start, end) {
+  if (!end) return null
+  const ms = Date.parse(end) - Date.parse(start)
+  if (Number.isNaN(ms) || ms < 0) return null
+  return Math.round(ms / 60000)
+}
+
+/**
+ * Official runtimeSummary aggregation over a runtime-graph (RuntimeSummary
+ * shape: stages/by_phase/memory/sensors/learnings + duration). Pure.
+ */
+export function runtimeSummary(graph) {
+  const g = graph || { workflow_id: '', scope: '', started_at: '', stages: [] }
+  const phaseOf = {}
+  for (const s of STAGES) phaseOf[s.id] = s.phase
+  const stages = { total: 0, approved: 0, failed: 0, pending: 0 }
+  const byPhase = {}
+  const memory = { total: 0, interpretations: 0, deviations: 0, tradeoffs: 0, open_questions: 0 }
+  const sensors = { total: 0, passed: 0, failed: 0, budget_override: 0, incomplete: 0 }
+  const learnings = { from_orchestrator: 0, from_user_addition: 0 }
+  let latestCompleted = null
+
+  for (const s of g.stages || []) {
+    const phase = phaseOf[s.stage_slug] || 'unknown'
+    byPhase[phase] = byPhase[phase] || { total: 0, approved: 0, failed: 0, pending: 0 }
+    if (s.learnings_captured) {
+      learnings.from_orchestrator += s.learnings_captured.from_orchestrator || 0
+      learnings.from_user_addition += s.learnings_captured.from_user_addition || 0
+    }
+    const completedAt = s.completed_at || null
+    if (completedAt && (latestCompleted === null || completedAt > latestCompleted)) latestCompleted = completedAt
+    const unit = s // single-instance rows: the row is the unit
+    stages.total++
+    byPhase[phase].total++
+    stages[unit.outcome] = (stages[unit.outcome] || 0) + 1
+    byPhase[phase][unit.outcome] = (byPhase[phase][unit.outcome] || 0) + 1
+    if (unit.memory_breakdown) {
+      memory.total += unit.memory_entries ?? 0
+      memory.interpretations += unit.memory_breakdown.interpretations || 0
+      memory.deviations += unit.memory_breakdown.deviations || 0
+      memory.tradeoffs += unit.memory_breakdown.tradeoffs || 0
+      memory.open_questions += unit.memory_breakdown.open_questions || 0
+    }
+    for (const f of unit.sensor_firings || []) {
+      sensors.total++
+      if (f.result === 'passed') sensors.passed++
+      else if (f.result === 'failed') sensors.failed++
+      else if (f.result === 'budget-override') sensors.budget_override++
+      else sensors.incomplete++
+    }
+  }
+  return {
+    workflow_id: g.workflow_id,
+    scope: g.scope,
+    started_at: g.started_at,
+    duration_minutes: durationMinutes(g.started_at, latestCompleted),
+    stages, by_phase: byPhase, memory, sensors, learnings,
+  }
+}
+
+/** Official summary render (Session Summary block). */
+export function renderSummary(s) {
+  const dur = s.duration_minutes === null ? 'in progress' : `${s.duration_minutes} min`
+  const phaseLines = Object.entries(s.by_phase)
+    .map(([phase, c]) => `  ${phase.padEnd(14)} ${c.approved}/${c.total} approved${c.failed ? `, ${c.failed} failed` : ''}${c.pending ? `, ${c.pending} pending` : ''}`)
+    .join('\n')
+  return `Session Summary
+===============
+
+Workflow:   ${s.workflow_id}
+Scope:      ${s.scope}
+Duration:   ${dur}
+
+Stages
+  Total:      ${s.stages.total}
+  Approved:   ${s.stages.approved}
+  Failed:     ${s.stages.failed}
+  Pending:    ${s.stages.pending}
+
+By phase
+${phaseLines || '  (none)'}
+
+Memory entries
+  Total:            ${s.memory.total}
+  Interpretations:  ${s.memory.interpretations}
+  Deviations:       ${s.memory.deviations}
+  Trade-offs:       ${s.memory.tradeoffs}
+  Open questions:   ${s.memory.open_questions}
+
+Sensors
+  Fired:            ${s.sensors.total}
+  Passed:           ${s.sensors.passed}
+  Failed:           ${s.sensors.failed}
+  Budget-override:  ${s.sensors.budget_override}
+  Incomplete:       ${s.sensors.incomplete}
+
+Learnings captured
+  From orchestrator:    ${s.learnings.from_orchestrator}
+  From user additions:  ${s.learnings.from_user_addition}`
+}
+
+// ==== A3: type-check sensor — tsconfig resolution + tsc output parsing ====
+
+/** Nearest tsconfig.json walking up from a file path (official resolution). */
+export function findTsconfig(filePath, listDir) {
+  let dir = String(filePath || '').replace(/[^/]*$/, '') || '.'
+  for (let depth = 0; depth < 20; depth++) {
+    try {
+      const entries = listDir ? listDir(dir) : []
+      if (entries.some(e => e.name === 'tsconfig.json')) return `${dir.replace(/\/$/, '')}/tsconfig.json`
+    } catch (e) { /* dir gone */ }
+    if (dir === '.' || dir === '/') break
+    dir = dir.replace(/\/[^/]*\/?$/, '') || '.'
+  }
+  return null
+}
+
+/** Official type-check sensor plan: project resolution + probe. */
+export function typeCheckPlan(filePath, listDir, hasTsc) {
+  const tsconfig = findTsconfig(filePath, listDir)
+  if (!tsconfig) return { status: 'no-tsconfig', pass: true, note: 'no-tsconfig-found', errors: [] }
+  if (hasTsc !== undefined && hasTsc === false) return { status: 'tool-unavailable', pass: true, note: 'tool-unavailable', errors: [] }
+  return { status: 'check', pass: null, tsconfig, command: `tsc --project ${tsconfig} --noEmit --pretty false`, errors: [] }
+}
+
+/** Parse tsc --pretty false output into {pass, errors[]} (official locked shape). */
+export function typeCheckCheck(stdout) {
+  const errors = []
+  const lines = String(stdout || '').split('\n')
+  for (const line of lines) {
+    const m = line.match(/^(.*?)\((\d+),(\d+)\): error TS\d+: (.*)$/)
+    if (m) errors.push({ file: m[1], line: parseInt(m[2], 10), column: parseInt(m[3], 10), message: m[4] })
+  }
+  return { pass: errors.length === 0, errors }
+}
 // ==== stateEngine end ====

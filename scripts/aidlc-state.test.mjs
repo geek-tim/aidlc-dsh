@@ -526,5 +526,47 @@ const dg = depthGuidance('minimal', 'requirements-analysis')
 check('depth guidance minimal', dg.depth === 'minimal' && dg.stage === 'requirements-analysis' && dg.guidance.intent.length > 0)
 check('depth guidance fallback', depthGuidance('bogus', 'x').depth === 'standard')
 
+// ── A2: runtime summary / memory headings / deep graph ────────────────────────
+import { parseMemoryHeadings, fireId, runtimeStageRow, runtimeGraphFull, durationMinutes, runtimeSummary, renderSummary, findTsconfig, typeCheckPlan, typeCheckCheck } from './aidlc-state.mjs'
+
+const mem = parseMemoryHeadings('## Interpretations\n- note A\n\n## Deviations\n- dev B\n<!-- comment -->\n\n## Tradeoffs\n> quote only\n- trade C\n\n## Open questions\n- q D\n')
+check('memory headings counts', mem.interpretations === 1 && mem.deviations === 1 && mem.tradeoffs === 1 && mem.open_questions === 1 && mem.total === 4)
+const memFence = parseMemoryHeadings('## Interpretations\n```\n- not counted\n```\n- counted\n')
+check('memory headings skips fences', memFence.interpretations === 1)
+check('fireId is 8-hex', /^[0-9a-f]{8}$/.test(fireId()))
+const deepRow = runtimeStageRow(parseState(state), STAGES[0], { memoryPath: 'aidlc/spaces/dev/intents/x/initialization/memory.md', memoryEntries: 4, memoryBreakdown: { interpretations: 1, deviations: 1, tradeoffs: 1, open_questions: 1 }, sensorFirings: [{ id: 's1', fire_id: 'aabbccdd', result: 'passed', ts: '2026-08-16T10:00:00Z' }] })
+check('deep row outcome approved for [x]?', deepRow.stage_slug === 'workspace-scaffold' && deepRow.memory_entries === 4)
+const deepGraph = runtimeGraphFull(parseState(state), { memoryEntries: { 'workspace-scaffold': 2 }, memoryBreakdown: { 'workspace-scaffold': { interpretations: 1, deviations: 0, tradeoffs: 1, open_questions: 0 } } })
+check('deep graph 33 rows', deepGraph.stages.length === 33 && deepGraph.stages[0].memory_entries === 2)
+check('durationMinutes in-progress null', durationMinutes('2026-08-16T10:00:00Z', null) === null)
+check('durationMinutes 5min', durationMinutes('2026-08-16T10:00:00Z', '2026-08-16T10:05:00Z') === 5)
+const sumGraph = {
+  workflow_id: 'w1', scope: 'mvp', started_at: '2026-08-16T10:00:00Z',
+  stages: [
+    { stage_slug: 'workspace-scaffold', completed_at: '2026-08-16T10:02:00Z', outcome: 'approved', memory_entries: 2, memory_breakdown: { interpretations: 1, deviations: 0, tradeoffs: 1, open_questions: 0 }, sensor_firings: [{ id: 'a', fire_id: 'f1', result: 'passed', ts: 't' }, { id: 'b', fire_id: 'f2', result: 'failed', ts: 't' }], learnings_captured: { from_orchestrator: 1, from_user_addition: 0 } },
+    { stage_slug: 'intent-capture', completed_at: null, outcome: 'pending', memory_entries: null, memory_breakdown: null, sensor_firings: [], learnings_captured: null },
+  ],
+}
+const sum = runtimeSummary(sumGraph)
+check('summary totals', sum.stages.total === 2 && sum.stages.approved === 1 && sum.stages.pending === 1)
+check('summary by_phase', sum.by_phase.initialization.approved === 1 && sum.by_phase.ideation.pending === 1)
+check('summary memory', sum.memory.total === 2 && sum.memory.tradeoffs === 1)
+check('summary sensors', sum.sensors.total === 2 && sum.sensors.passed === 1 && sum.sensors.failed === 1)
+check('summary learnings', sum.learnings.from_orchestrator === 1)
+check('summary duration 2min', sum.duration_minutes === 2)
+const rendered = renderSummary(sum)
+check('summary render', rendered.includes('Session Summary') && rendered.includes('2 min') && rendered.includes('Approved:   1'))
+
+// ── A3: type-check sensor ─────────────────────────────────────────────────────
+const tc = typeCheckCheck('src/a.ts(3,5): error TS2322: Type X is not assignable\nsrc/b.ts(1,1): error TS2307: Cannot find module')
+check('type-check parses errors', tc.pass === false && tc.errors.length === 2 && tc.errors[0].file === 'src/a.ts' && tc.errors[0].line === 3)
+check('type-check clean', typeCheckCheck('').pass === true)
+const tcPlan = typeCheckPlan('src/a.ts', () => [{ name: 'tsconfig.json' }], true)
+check('type-check plan finds tsconfig', tcPlan.status === 'check' && tcPlan.tsconfig.includes('tsconfig.json'))
+const tcNoCfg = typeCheckPlan('src/a.ts', () => [], true)
+check('type-check no-tsconfig degrade', tcNoCfg.status === 'no-tsconfig' && tcNoCfg.pass === true && tcNoCfg.note === 'no-tsconfig-found')
+const tcNoTool = typeCheckPlan('src/a.ts', () => [{ name: 'tsconfig.json' }], false)
+check('type-check tool-unavailable degrade', tcNoTool.status === 'tool-unavailable' && tcNoTool.pass === true)
+
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

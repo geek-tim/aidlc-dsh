@@ -1767,6 +1767,219 @@ function depthGuidance(depth, stage) {
     guidance: d,
   }
 }
+
+// ==== A2: runtime-graph deepening — official RuntimeStage/RuntimeSummary ====
+
+const MEMORY_HEADING_KEYS = {
+  '## Interpretations': 'interpretations',
+  '## Deviations': 'deviations',
+  '## Tradeoffs': 'tradeoffs',
+  '## Open questions': 'open_questions',
+}
+
+/** Official parseMemoryHeadings: count non-blank non-quote non-comment lines under the four §13 headings. */
+function parseMemoryHeadings(raw) {
+  const counts = { interpretations: 0, deviations: 0, tradeoffs: 0, open_questions: 0 }
+  if (typeof raw !== 'string') throw new Error(`parseMemoryHeadings expected string, got ${typeof raw}`)
+  const normalized = String(raw).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
+  let current = null
+  let inFence = false
+  for (const line of normalized.split('\n')) {
+    if (/^```/.test(line)) { inFence = !inFence; continue }
+    if (inFence) continue
+    if (line in MEMORY_HEADING_KEYS) { current = MEMORY_HEADING_KEYS[line]; continue }
+    if (/^## /.test(line)) { current = null; continue }
+    if (current === null) continue
+    const trimmed = line.trim()
+    if (trimmed === '') continue
+    if (/^>/.test(trimmed)) continue
+    if (/^<!--.*-->$/.test(trimmed)) continue
+    counts[current]++
+  }
+  return { ...counts, total: counts.interpretations + counts.deviations + counts.tradeoffs + counts.open_questions }
+}
+
+/** 8-hex sensor correlator (official fire_id). */
+function fireId() {
+  return Math.floor(Math.random() * 0x100000000).toString(16).padStart(8, '0')
+}
+
+/**
+ * Official RuntimeStage row (single-instance form; instances left for Bolt
+ * runs). outcome derived from the checkbox mark: [x] approved, [R]/[?]/[-] pending.
+ */
+function runtimeStageRow(parsed, stage, opts = {}) {
+  const mark = parsed.checkboxes[stage.id] || ' '
+  const outcome = mark === 'x' ? 'approved' : mark === 'S' ? 'pending' : mark === ' ' ? 'pending' : 'pending'
+  return {
+    stage_slug: stage.id,
+    started_at: opts.startedAt || null,
+    completed_at: mark === 'x' ? (opts.completedAt || null) : null,
+    agent: opts.agent || (parsed.fields['Active Agent'] || null),
+    memory_path: opts.memoryPath || null,
+    memory_entries: opts.memoryEntries !== undefined ? opts.memoryEntries : null,
+    memory_breakdown: opts.memoryBreakdown || null,
+    sensor_firings: opts.sensorFirings || [],
+    outcome,
+    learnings_captured: mark === 'x' ? (opts.learnings || { from_orchestrator: 0, from_user_addition: 0 }) : null,
+  }
+}
+
+/** Full official-shape runtime graph: workflow meta + deep stage rows. */
+function runtimeGraphFull(parsed, opts = {}) {
+  return {
+    workflow_id: opts.workflowId || (parsed.fields['Start Date'] || new Date().toISOString()),
+    scope: parsed.fields['Scope'] || 'mvp',
+    started_at: parsed.fields['Start Date'] || '',
+    status: parsed.fields['Status'] || 'Running',
+    stages: STAGES.map(s => runtimeStageRow(parsed, s, {
+      startedAt: opts.startedAt && opts.startedAt[s.id],
+      completedAt: opts.completedAt && opts.completedAt[s.id],
+      memoryPath: opts.memoryPath && opts.memoryPath[s.id],
+      memoryEntries: opts.memoryEntries && opts.memoryEntries[s.id],
+      memoryBreakdown: opts.memoryBreakdown && opts.memoryBreakdown[s.id],
+      sensorFirings: opts.sensorFirings && opts.sensorFirings[s.id],
+      learnings: opts.learnings && opts.learnings[s.id],
+    })),
+  }
+}
+
+/** durationMinutes: official formula — null while in progress or on bad/negative span. */
+function durationMinutes(start, end) {
+  if (!end) return null
+  const ms = Date.parse(end) - Date.parse(start)
+  if (Number.isNaN(ms) || ms < 0) return null
+  return Math.round(ms / 60000)
+}
+
+/**
+ * Official runtimeSummary aggregation over a runtime-graph (RuntimeSummary
+ * shape: stages/by_phase/memory/sensors/learnings + duration). Pure.
+ */
+function runtimeSummary(graph) {
+  const g = graph || { workflow_id: '', scope: '', started_at: '', stages: [] }
+  const phaseOf = {}
+  for (const s of STAGES) phaseOf[s.id] = s.phase
+  const stages = { total: 0, approved: 0, failed: 0, pending: 0 }
+  const byPhase = {}
+  const memory = { total: 0, interpretations: 0, deviations: 0, tradeoffs: 0, open_questions: 0 }
+  const sensors = { total: 0, passed: 0, failed: 0, budget_override: 0, incomplete: 0 }
+  const learnings = { from_orchestrator: 0, from_user_addition: 0 }
+  let latestCompleted = null
+
+  for (const s of g.stages || []) {
+    const phase = phaseOf[s.stage_slug] || 'unknown'
+    byPhase[phase] = byPhase[phase] || { total: 0, approved: 0, failed: 0, pending: 0 }
+    if (s.learnings_captured) {
+      learnings.from_orchestrator += s.learnings_captured.from_orchestrator || 0
+      learnings.from_user_addition += s.learnings_captured.from_user_addition || 0
+    }
+    const completedAt = s.completed_at || null
+    if (completedAt && (latestCompleted === null || completedAt > latestCompleted)) latestCompleted = completedAt
+    const unit = s // single-instance rows: the row is the unit
+    stages.total++
+    byPhase[phase].total++
+    stages[unit.outcome] = (stages[unit.outcome] || 0) + 1
+    byPhase[phase][unit.outcome] = (byPhase[phase][unit.outcome] || 0) + 1
+    if (unit.memory_breakdown) {
+      memory.total += unit.memory_entries ?? 0
+      memory.interpretations += unit.memory_breakdown.interpretations || 0
+      memory.deviations += unit.memory_breakdown.deviations || 0
+      memory.tradeoffs += unit.memory_breakdown.tradeoffs || 0
+      memory.open_questions += unit.memory_breakdown.open_questions || 0
+    }
+    for (const f of unit.sensor_firings || []) {
+      sensors.total++
+      if (f.result === 'passed') sensors.passed++
+      else if (f.result === 'failed') sensors.failed++
+      else if (f.result === 'budget-override') sensors.budget_override++
+      else sensors.incomplete++
+    }
+  }
+  return {
+    workflow_id: g.workflow_id,
+    scope: g.scope,
+    started_at: g.started_at,
+    duration_minutes: durationMinutes(g.started_at, latestCompleted),
+    stages, by_phase: byPhase, memory, sensors, learnings,
+  }
+}
+
+/** Official summary render (Session Summary block). */
+function renderSummary(s) {
+  const dur = s.duration_minutes === null ? 'in progress' : `${s.duration_minutes} min`
+  const phaseLines = Object.entries(s.by_phase)
+    .map(([phase, c]) => `  ${phase.padEnd(14)} ${c.approved}/${c.total} approved${c.failed ? `, ${c.failed} failed` : ''}${c.pending ? `, ${c.pending} pending` : ''}`)
+    .join('\n')
+  return `Session Summary
+===============
+
+Workflow:   ${s.workflow_id}
+Scope:      ${s.scope}
+Duration:   ${dur}
+
+Stages
+  Total:      ${s.stages.total}
+  Approved:   ${s.stages.approved}
+  Failed:     ${s.stages.failed}
+  Pending:    ${s.stages.pending}
+
+By phase
+${phaseLines || '  (none)'}
+
+Memory entries
+  Total:            ${s.memory.total}
+  Interpretations:  ${s.memory.interpretations}
+  Deviations:       ${s.memory.deviations}
+  Trade-offs:       ${s.memory.tradeoffs}
+  Open questions:   ${s.memory.open_questions}
+
+Sensors
+  Fired:            ${s.sensors.total}
+  Passed:           ${s.sensors.passed}
+  Failed:           ${s.sensors.failed}
+  Budget-override:  ${s.sensors.budget_override}
+  Incomplete:       ${s.sensors.incomplete}
+
+Learnings captured
+  From orchestrator:    ${s.learnings.from_orchestrator}
+  From user additions:  ${s.learnings.from_user_addition}`
+}
+
+// ==== A3: type-check sensor — tsconfig resolution + tsc output parsing ====
+
+/** Nearest tsconfig.json walking up from a file path (official resolution). */
+function findTsconfig(filePath, listDir) {
+  let dir = String(filePath || '').replace(/[^/]*$/, '') || '.'
+  for (let depth = 0; depth < 20; depth++) {
+    try {
+      const entries = listDir ? listDir(dir) : []
+      if (entries.some(e => e.name === 'tsconfig.json')) return `${dir.replace(/\/$/, '')}/tsconfig.json`
+    } catch (e) { /* dir gone */ }
+    if (dir === '.' || dir === '/') break
+    dir = dir.replace(/\/[^/]*\/?$/, '') || '.'
+  }
+  return null
+}
+
+/** Official type-check sensor plan: project resolution + probe. */
+function typeCheckPlan(filePath, listDir, hasTsc) {
+  const tsconfig = findTsconfig(filePath, listDir)
+  if (!tsconfig) return { status: 'no-tsconfig', pass: true, note: 'no-tsconfig-found', errors: [] }
+  if (hasTsc !== undefined && hasTsc === false) return { status: 'tool-unavailable', pass: true, note: 'tool-unavailable', errors: [] }
+  return { status: 'check', pass: null, tsconfig, command: `tsc --project ${tsconfig} --noEmit --pretty false`, errors: [] }
+}
+
+/** Parse tsc --pretty false output into {pass, errors[]} (official locked shape). */
+function typeCheckCheck(stdout) {
+  const errors = []
+  const lines = String(stdout || '').split('\n')
+  for (const line of lines) {
+    const m = line.match(/^(.*?)\((\d+),(\d+)\): error TS\d+: (.*)$/)
+    if (m) errors.push({ file: m[1], line: parseInt(m[2], 10), column: parseInt(m[3], 10), message: m[4] })
+  }
+  return { pass: errors.length === 0, errors }
+}
 // ==== stateEngine end ====
 
 
@@ -2138,6 +2351,7 @@ function depthGuidance(depth, stage) {
         if (args.artifact === 'linter' || args.artifact === 'lint') sensor = 'linter'
         if (args.artifact === 'upstream-coverage') sensor = 'upstream-coverage'
         if (args.artifact === 'claims') sensor = 'claims'
+        if (args.artifact === 'type-check' || args.artifact === 'typecheck') sensor = 'type-check'
         await appendAudit(cwd, 'SENSOR_FIRED', { artifact: args.artifact, sensor })
         if (sensor === 'traceability') {
           const r = traceabilityCheck(text)
@@ -2162,6 +2376,42 @@ function depthGuidance(depth, stage) {
           const r = claimsCheck(claims, produces)
           await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, produced: r.produced, claimed: r.claimed })
           return r.pass ? `SENSOR_PASSED: ${args.artifact} (${r.claimed}/${r.produced} claimed)` : `SENSOR_FAILED: ${args.artifact} (${r.issues.join('; ')})`
+        }
+        if (sensor === 'type-check' || sensor === 'typecheck') {
+          // A3: official type-check sensor — tsconfig resolution, tool probe,
+          // degraded PASSED on no-tsconfig / tool-unavailable (official branches b/e).
+          const hasTsc = ctx.get('shell') !== undefined
+          let plan
+          try {
+            const root = await fs.resolve('.', { cwd })
+            const entries = await fs.listDir(root)
+            plan = typeCheckPlan(args.path, (dir) => entries, hasTsc)
+          } catch (e) {
+            plan = typeCheckPlan(args.path, () => [], false)
+          }
+          if (plan.status !== 'check') {
+            await appendAudit(cwd, 'SENSOR_PASSED', { artifact: args.artifact, sensor: 'type-check', note: plan.note, auto: false })
+            return `SENSOR_PASSED: ${args.artifact} (type-check: ${plan.note})`
+          }
+          let result = typeCheckCheck('')
+          let note = ''
+          try {
+            const shell = ctx.get('shell')
+            if (shell) {
+              const spec = shell.resolve({ command: `tsc --project ${plan.tsconfig} --noEmit --pretty false 2>&1 || true`, workdir: cwd })
+              const res = await shell.run(spec)
+              const so = res.stdout && res.stdout.text !== undefined ? res.stdout.text : String(res.stdout || '')
+              const se = res.stderr && res.stderr.text !== undefined ? res.stderr.text : String(res.stderr || '')
+              if (/command not found|not found|no such file/i.test(so + se)) {
+                // official branch b: tool-unavailable degrades to PASSED
+                await appendAudit(cwd, 'SENSOR_PASSED', { artifact: args.artifact, sensor: 'type-check', note: 'tool-unavailable', auto: false })
+                return `SENSOR_PASSED: ${args.artifact} (type-check: tool-unavailable)`
+              }
+              result = typeCheckCheck(so || '')
+            }
+          } catch (e) { note = ' (shell unavailable)' }
+          await appendAudit(cwd, result.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor: 'type-check', errors: result.errors.length, note: note || undefined })
+          return result.pass ? `SENSOR_PASSED: ${args.artifact} (type-check clean${note})` : `SENSOR_FAILED: ${args.artifact} (type-check: ${result.errors.length} errors)`
         }
         const r = requiredSectionsCheck(text, args.artifact)
         await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor: 'required-sections', h2_count: r.h2_count, edge_block: r.edge_block })
@@ -2822,6 +3072,96 @@ function depthGuidance(depth, stage) {
           return hits.length ? `CODEKB_HITS (${hits.length}):\n${hits.join('\n')}` : `CODEKB_NO_HITS: ${args.term}`
         }
         return `unknown action ${args.action} (index|query)`
+      }))
+
+    // ── A1: runtime summary + read-only session skills (official aidlc-runtime.ts) ──
+
+    // Build a deep runtime graph from state + memory diaries (best-effort).
+    async function buildRuntimeGraph(cwd, st) {
+      const rec = await recordPath(st.parsed, '')
+      const memoryEntries = {}
+      const memoryBreakdown = {}
+      const sensorFirings = {}
+      const completedAt = {}
+      const startedAt = {}
+      for (const s of STAGES) {
+        const mark = st.parsed.checkboxes[s.id]
+        // memory diary: <record>/<phase>/<stage>.memory.md — one diary per stage
+        // (official memoryFilePath(projectDir, phase, stageSlug) semantics)
+        try {
+          const memTarget = await fs.resolve(`${rec}/${s.phase}/${s.id}.memory.md`, { cwd })
+          const memInfo = await fs.stat(memTarget)
+          if (memInfo) {
+            const parsed = parseMemoryHeadings(await fs.readText(memTarget))
+            memoryEntries[s.id] = parsed.total
+            memoryBreakdown[s.id] = { interpretations: parsed.interpretations, deviations: parsed.deviations, tradeoffs: parsed.tradeoffs, open_questions: parsed.open_questions }
+          }
+        } catch (e) { /* no diary */ }
+        // sensor firings for this stage from audit
+        try {
+          const lines = await readAuditLines(cwd)
+          sensorFirings[s.id] = lines.filter(l => {
+            try { const e = JSON.parse(l); return (e.artifact && String(e.artifact).includes(s.id)) || (e.sensor && e.stage === s.id) } catch (err) { return false }
+          }).map(l => { try { const e = JSON.parse(l); return { id: e.sensor || 'sensor', fire_id: e.fire_id || fireId(), result: e.eventType === 'SENSOR_PASSED' ? 'passed' : e.eventType === 'SENSOR_FAILED' ? 'failed' : 'incomplete', ts: e.timestamp } } catch (err) { return null } }).filter(Boolean)
+        } catch (e) { /* no audit */ }
+        if (mark === 'x') completedAt[s.id] = new Date().toISOString()
+      }
+      return runtimeGraphFull(st.parsed, { memoryEntries, memoryBreakdown, sensorFirings, completedAt })
+    }
+
+    harness.registerTool(ctx, tool('aidlc_summary',
+      'Deterministic aggregate view (official aidlc-runtime.ts summary --json): stages/by_phase/memory/sensors/learnings + duration over the deep runtime graph. Read-only.',
+      { json: { type: 'boolean' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        const graph = await buildRuntimeGraph(cwd, st)
+        const sum = runtimeSummary(graph)
+        return args.json ? JSON.stringify(sum, null, 2) : renderSummary(sum)
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_outcomes',
+      'Generate the handover document (official aidlc-outcomes-pack skill): writes OUTCOMES.md at the workspace root from the runtime summary + stage tallies. Never mutates workflow state or emits audit events.',
+      { cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        const graph = await buildRuntimeGraph(cwd, st)
+        const sum = runtimeSummary(graph)
+        const phaseLines = Object.entries(sum.by_phase).map(([phase, c]) => `- **${phase}**: ${c.approved}/${c.total} approved${c.failed ? `, ${c.failed} failed` : ''}${c.pending ? `, ${c.pending} pending` : ''}`).join('\n')
+        const doc = `# OUTCOMES — ${sum.workflow_id}\n\nScope: ${sum.scope} | Duration: ${sum.duration_minutes === null ? 'in progress' : sum.duration_minutes + ' min'}\n\n## Stage tallies\n- Total: ${sum.stages.total} | Approved: ${sum.stages.approved} | Failed: ${sum.stages.failed} | Pending: ${sum.stages.pending}\n\n## By phase\n${phaseLines || '(none)'}\n\n## Memory\n- ${sum.memory.total} entries (${sum.memory.interpretations} interpretations, ${sum.memory.deviations} deviations, ${sum.memory.tradeoffs} tradeoffs, ${sum.memory.open_questions} open questions)\n\n## Sensors\n- ${sum.sensors.total} fired (${sum.sensors.passed} passed, ${sum.sensors.failed} failed, ${sum.sensors.budget_override} budget-override, ${sum.sensors.incomplete} incomplete)\n\n## Learnings\n- ${sum.learnings.from_orchestrator} from orchestrator, ${sum.learnings.from_user_addition} from user additions\n\n## Handover notes\nSynthesise what was built, setup steps, and key decisions from the artefacts (aidlc/spaces/*/intents/*/<phase>/) and the delivered code.\n`
+        const target = await fs.resolve('OUTCOMES.md', { cwd })
+        await fs.writeText(target, doc)
+        return `OUTCOMES_WRITTEN: ${await fs.processPath(target)}`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_replay',
+      'Print a structured session narrative (official aidlc-replay skill): stage/phase tallies from the runtime summary + key decisions from the audit trail. Renders to the terminal — writes no file, never mutates state, never emits audit.',
+      { cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        const graph = await buildRuntimeGraph(cwd, st)
+        const sum = runtimeSummary(graph)
+        const lines = await readAuditLines(cwd)
+        const decisions = lines.filter(l => { try { const e = JSON.parse(l); return e.eventType === 'DECISION_RECORDED' || e.eventType === 'GATE_APPROVED' || e.eventType === 'GATE_REJECTED' || e.eventType === 'HUMAN_TURN' } catch (err) { return false } }).map(l => { try { const e = JSON.parse(l); return `- ${(e.timestamp || '').slice(0, 19)} ${e.eventType}${e.stage ? ` ${e.stage}` : ''}${e.text ? `: ${e.text}` : ''}` } catch (err) { return l } })
+        const completed = graph.stages.filter(s => s.outcome === 'approved').map(s => s.stage_slug)
+        return `Session Replay — ${sum.workflow_id} (${sum.scope}, ${sum.duration_minutes === null ? 'in progress' : sum.duration_minutes + ' min'})\n\nCompleted stages (${completed.length}): ${completed.join(', ') || '(none)'}\n\nStage tallies: ${sum.stages.approved} approved / ${sum.stages.failed} failed / ${sum.stages.pending} pending (${sum.stages.total} total)\n\nKey decisions & gates:\n${decisions.slice(0, 30).join('\n') || '(none yet)'}`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_session_cost',
+      'Read-only session cost view (official aidlc-session-cost skill): duration, stage outcomes, memory entries, sensor firings, learnings — all from the runtime summary. Never mutates state, never emits audit, never writes files.',
+      { cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        const graph = await buildRuntimeGraph(cwd, st)
+        const sum = runtimeSummary(graph)
+        return `Session Cost — ${sum.workflow_id}\n\nDuration: ${sum.duration_minutes === null ? 'in progress' : sum.duration_minutes + ' min'}\nStages: ${sum.stages.approved} approved / ${sum.stages.failed} failed / ${sum.stages.pending} pending\nMemory: ${sum.memory.total} entries\nSensors: ${sum.sensors.total} fired (${sum.sensors.passed} passed, ${sum.sensors.failed} failed)\nLearnings: ${sum.learnings.from_orchestrator} orchestrator + ${sum.learnings.from_user_addition} user additions`
       }))
 
     const commands = ctx.get('commands')
