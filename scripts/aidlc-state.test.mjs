@@ -1,4 +1,4 @@
-import { STATE_VERSION, PHASES, STAGES, GATE_ARTIFACTS, defaultState, parseState, stageOrder, gateRequired, auditEntry, EVENTS, auditJson, auditShardPath, routeDirective, reportTransition, applyPatch, SCOPES, stagesForScope, detectScope, hasHumanTurnSince } from './aidlc-state.mjs'
+import { STATE_VERSION, PHASES, STAGES, GATE_ARTIFACTS, defaultState, parseState, stageOrder, gateRequired, auditEntry, EVENTS, auditJson, auditShardPath, routeDirective, reportTransition, applyPatch, SCOPES, stagesForScope, detectScope, hasHumanTurnSince, ARTIFACT_REGISTRY, artifactPath, isArtifactOf, runtimeGraph, requiredSectionsCheck, autonomyModeValid, stageRunnerInfo, memoryDir, knowledgeDir } from './aidlc-state.mjs'
 
 let passed = 0, failed = 0
 function check(name, cond) {
@@ -103,6 +103,34 @@ const lines2 = lines1.concat([JSON.stringify({ eventType: 'HUMAN_TURN', timestam
 check('HUMAN_TURN after gate -> true', hasHumanTurnSince(lines2, 'intent-capture') === true)
 const lines3 = [JSON.stringify({ eventType: 'HUMAN_TURN', timestamp: '2026-08-16T07:01:00Z' }), JSON.stringify({ eventType: 'STAGE_AWAITING_APPROVAL', timestamp: '2026-08-16T07:02:00Z', stage: 'intent-capture' })]
 check('HUMAN_TURN before gate -> false', hasHumanTurnSince(lines3, 'intent-capture') === false)
+
+
+// ── M2a: artifact registry ───────────────────────────────────────────────────
+check('registry has 33 stages', Object.keys(ARTIFACT_REGISTRY).length === 33)
+check('requirements-analysis produces requirements', ARTIFACT_REGISTRY['requirements-analysis'].includes('requirements'))
+check('code-generation produces code-generation-plan', ARTIFACT_REGISTRY['code-generation'].includes('code-generation-plan'))
+check('isArtifactOf true', isArtifactOf('intent-capture', 'intent-statement'))
+check('isArtifactOf false', !isArtifactOf('intent-capture', 'bolt-plan'))
+check('artifactPath', artifactPath('aidlc/spaces/dev/intents/260816-x', 'requirements-analysis', 'requirements') === 'aidlc/spaces/dev/intents/260816-x/inception/requirements')
+
+
+// ── M2b-M2h: runtime graph, sensors, learnings, bolt, runners ────────────────
+const rg = runtimeGraph(parseState(state))
+check('runtimeGraph has 33 stages', rg.stages.length === 33)
+check('runtimeGraph scope', rg.scope === 'mvp' && rg.status === 'Running')
+check('requiredSections pass on 2 H2', requiredSectionsCheck('## A\n## B\n', 'requirements').pass === true)
+check('requiredSections fail on 1 H2', requiredSectionsCheck('## A\n', 'requirements').pass === false)
+check('uow-dep ok', requiredSectionsCheck('## X\n\n```yaml\nunits:\n- id: u1\n```\n', 'unit-of-work-dependency').edge_block === 'ok')
+check('uow-dep absent', requiredSectionsCheck('## X\n', 'unit-of-work-dependency').edge_block === 'absent')
+check('uow-dep cyclic', requiredSectionsCheck('## X\n\n```yaml\nunits:\n- id: u1\n  depends_on: [u2]\n- id: u2\n  depends_on: [u1]\n```\n', 'unit-of-work-dependency').edge_block === 'cyclic')
+check('autonomyModeValid', autonomyModeValid('autonomous') && !autonomyModeValid('banana'))
+check('stageRunnerInfo gate+produces', stageRunnerInfo('intent-capture').gate === true && stageRunnerInfo('intent-capture').produces.includes('intent-statement'))
+check('memoryDir', memoryDir('dev') === 'aidlc/spaces/dev/memory')
+check('knowledgeDir', knowledgeDir('dev') === 'aidlc/spaces/dev/knowledge')
+// M2h: final stage completed sets Lifecycle Phase
+const fin = applyPatch(state, parseState(state), { checkboxes: Object.assign(Object.fromEntries(STAGES.filter(s => s.phase !== 'operation' && s.id !== 'ci-pipeline').map(s => [s.id, 'x'])), { 'ci-pipeline': '-' }), 'Current Stage': 'ci-pipeline', 'Next Stage': 'none' })
+const fr = reportTransition(fin, parseState(fin), { stage: 'ci-pipeline', result: 'completed' })
+check('final complete sets Lifecycle Phase', parseState(fr.text).fields['Lifecycle Phase'] === 'CONSTRUCTION')
 
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

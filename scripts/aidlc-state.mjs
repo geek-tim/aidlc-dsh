@@ -198,9 +198,131 @@ export function auditShardPath(record, host, clone) {
   return `${record}/audit/${host}-${clone}.md`
 }
 
+// ── M2b-M2g: runtime graph, sensors, learnings, bolt, stage runners ─────────────
+
+/** Per-intent execution-truth mirror (runtime-graph.json shape, official-aligned). */
+export function runtimeGraph(parsed, opts = {}) {
+  return {
+    workflow_id: opts.workflowId || (parsed.fields['Start Date'] || new Date().toISOString()),
+    scope: parsed.fields['Scope'] || 'mvp',
+    started_at: parsed.fields['Start Date'] || '',
+    status: parsed.fields['Status'] || 'Running',
+    stages: STAGES.map(s => ({ id: s.id, phase: s.phase, number: s.number, mode: s.mode, mark: parsed.checkboxes[s.id] || ' ' })),
+  }
+}
+
+/** Official required-sections sensor: >=2 H2 headings; unit-of-work-dependency needs a fenced yaml units: edge block (ok/absent/malformed/cyclic). */
+export function requiredSectionsCheck(text, artifact) {
+  const headings = Array.from(String(text || '').matchAll(/^## (.+)$/gm)).map(m => m[1])
+  let edgeBlock = 'n/a'
+  let pass = headings.length >= 2
+  if (artifact === 'unit-of-work-dependency') {
+    const m = String(text || '').match(/```yaml\s*\nunits:[\s\S]*?\n```/)
+    if (!m) { edgeBlock = 'absent'; pass = false }
+    else {
+      const block = m[0]
+      const ids = Array.from(block.matchAll(/id:\s*(\S+)/g)).map(x => x[1])
+      const deps = Array.from(block.matchAll(/depends_on:\s*\[([^\]]*)\]/g)).map(x => x[1].split(',').map(t => t.trim()).filter(Boolean))
+      if (ids.length === 0) { edgeBlock = 'malformed'; pass = false }
+      else if (hasCycle(ids, deps)) { edgeBlock = 'cyclic'; pass = false }
+      else edgeBlock = 'ok'
+    }
+  }
+  return { pass, h2_count: headings.length, headings, edge_block: edgeBlock }
+}
+
+/** Kahn cycle detection over id -> depends_on edges. */
+export function hasCycle(ids, deps) {
+  const graph = new Map(ids.map(id => [id, []]))
+  const indeg = new Map(ids.map(id => [id, 0]))
+  deps.forEach((list, i) => {
+    for (const d of list) {
+      if (!graph.has(d)) continue
+      graph.get(d).push(ids[i])
+      indeg.set(ids[i], (indeg.get(ids[i]) || 0) + 1)
+    }
+  })
+  const queue = ids.filter(id => (indeg.get(id) || 0) === 0)
+  let seen = 0
+  while (queue.length) {
+    const id = queue.shift()
+    seen += 1
+    for (const next of graph.get(id) || []) {
+      indeg.set(next, indeg.get(next) - 1)
+      if (indeg.get(next) === 0) queue.push(next)
+    }
+  }
+  return seen !== ids.length
+}
+
+/** Official Construction Autonomy Mode values. */
+export function autonomyModeValid(mode) {
+  return ['unset', 'autonomous', 'gated'].includes(mode)
+}
+
+/** Stage-runner info for /aidlc-<slug> commands (G13). */
+export function stageRunnerInfo(stageId) {
+  const s = STAGES.find(x => x.id === stageId)
+  if (!s) return null
+  return { stage: s.id, number: s.number, phase: s.phase, gate: hasGate(s.id), mode: s.mode, produces: ARTIFACT_REGISTRY[s.id] || [] }
+}
+
+/** Space memory dir (rule system, G10) and knowledge dir (Tier 2, G11). */
+export function memoryDir(space) { return `aidlc/spaces/${space}/memory` }
+export function knowledgeDir(space) { return `aidlc/spaces/${space}/knowledge` }
+
 // ── M1b: directive contract (engine-owned routing) ───────────────────────────
 
 export const DIRECTIVE_KINDS = ['run-stage', 'ask', 'print', 'complete', 'parked', 'scope-confirm']
+
+// ── M2a: artifact registry (official produces, derived from stage frontmatter) ─
+
+/** Stage -> canonical artifact names it produces (official frontmatter, clean extraction). */
+export const ARTIFACT_REGISTRY = {
+  'workspace-scaffold': [], 'workspace-detection': [], 'state-init': [],
+  'intent-capture': ['intent-statement', 'stakeholder-map', 'intent-capture-questions'],
+  'market-research': ['competitive-analysis', 'market-trends', 'build-vs-buy', 'market-research-questions'],
+  'feasibility': ['feasibility-assessment', 'constraint-register', 'raid-log', 'feasibility-questions'],
+  'scope-definition': ['scope-document', 'intent-backlog', 'scope-definition-questions'],
+  'team-formation': ['team-assessment', 'skill-matrix', 'mob-composition', 'team-formation-questions'],
+  'rough-mockups': ['wireframes', 'user-flow', 'rough-mockups-questions'],
+  'approval-handoff': ['initiative-brief', 'decision-log', 'approval-handoff-questions'],
+  'reverse-engineering': ['business-overview', 'architecture', 'code-structure', 'api-documentation', 'component-inventory', 'technology-stack', 'dependencies', 'code-quality-assessment', 'reverse-engineering-timestamp'],
+  'practices-discovery': ['team-practices', 'discovered-rules', 'evidence', 'practices-discovery-timestamp'],
+  'requirements-analysis': ['requirements', 'requirements-analysis-questions'],
+  'user-stories': ['stories', 'personas', 'user-stories-assessment', 'traceability'],
+  'refined-mockups': ['mockups', 'interaction-spec', 'design-system-mapping', 'accessibility-checklist', 'refined-mockups-questions'],
+  'domain-design': ['components', 'decisions', 'traceability'],
+  'units-generation': ['unit-of-work', 'unit-of-work-dependency', 'unit-of-work-story-map', 'traceability'],
+  'contract-design': ['contract-summary'],
+  'delivery-planning': ['bolt-plan', 'team-allocation', 'risk-and-sequencing-rationale', 'external-dependency-map', 'delivery-planning-questions'],
+  'functional-design': ['entities', 'rules', 'functional-spec', 'traceability'],
+  'nfr-requirements': ['performance-requirements', 'security-requirements', 'scalability-requirements', 'reliability-requirements', 'observability-requirements', 'tech-stack-decisions', 'traceability'],
+  'nfr-design': ['performance-design', 'security-design', 'scalability-design', 'reliability-design', 'observability-design', 'logical-components', 'traceability'],
+  'infrastructure-design': ['infrastructure-specification', 'monitoring-design', 'cicd-pipeline', 'traceability'],
+  'code-generation': ['code-generation-plan', 'unit-test-instructions', 'code-summary', 'traceability'],
+  'build-and-test': ['build-instructions', 'integration-test-instructions', 'performance-test-instructions', 'security-test-instructions', 'build-and-test-summary', 'build-test-results', 'cross-unit-traceability'],
+  'ci-pipeline': ['ci-config', 'quality-gates', 'ci-pipeline-questions'],
+  'deployment-pipeline': ['cd-config', 'deployment-strategy', 'rollback-runbook', 'deployment-pipeline-questions'],
+  'environment-provisioning': ['environment-inventory', 'validation-report', 'environment-provisioning-questions'],
+  'deployment-execution': ['deployment-log', 'smoke-test-results', 'health-check-report', 'deployment-execution-questions'],
+  'observability-setup': ['dashboards', 'alarms', 'slo-config', 'log-queries', 'tracing-config', 'anomaly-config', 'observability-setup-questions'],
+  'incident-response': ['runbooks', 'incident-plan', 'escalation-matrix', 'incident-response-questions'],
+  'performance-validation': ['load-test-plan', 'load-test-results', 'nfr-validation-matrix', 'performance-validation-questions'],
+  'feedback-optimization': ['slo-report', 'cost-analysis', 'drift-report', 'feedback-loop', 'feedback-optimization-questions'],
+}
+
+/** Canonical artifact file path under an intent record dir: <record>/<phase>/<artifact>. */
+export function artifactPath(record, stageId, artifact) {
+  const s = STAGES.find(x => x.id === stageId)
+  const phase = s ? s.phase : ''
+  return `${record}/${phase}/${artifact}`
+}
+
+/** Whether an artifact name is a declared produce of the stage. */
+export function isArtifactOf(stageId, artifact) {
+  return (ARTIFACT_REGISTRY[stageId] || []).includes(artifact)
+}
 
 // ── M1d: scope system (official 9-scope Stage-by-Scope matrix) ───────────────
 
@@ -391,6 +513,7 @@ export function reportTransition(text, parsed, { stage, result, reason }) {
       patch['Current Stage'] = stage
       patch['Next Stage'] = 'none'
       patch['Status'] = 'Completed'
+      patch['Lifecycle Phase'] = curStage.phase.toUpperCase()
       events.push({ event: 'WORKFLOW_COMPLETED', fields: { scope: parsed.fields['Scope'] } })
     }
   } else if (result === 'rejected') {
@@ -424,6 +547,7 @@ export function reportTransition(text, parsed, { stage, result, reason }) {
       patch['Current Stage'] = stage
       patch['Next Stage'] = 'none'
       patch['Status'] = 'Completed'
+      patch['Lifecycle Phase'] = curStage.phase.toUpperCase()
       events.push({ event: 'WORKFLOW_COMPLETED', fields: { scope: parsed.fields['Scope'] } })
     }
   } else {

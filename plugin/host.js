@@ -3,7 +3,7 @@ return {
     const fs = ctx.get('fs')
     if (fs === undefined) return
 
-                // ==== stateEngine begin (inlined from scripts/aidlc-state.mjs) ====
+                    // ==== stateEngine begin (inlined from scripts/aidlc-state.mjs) ====
 const STATE_VERSION = '8'
 
 const PHASES = [
@@ -200,9 +200,131 @@ function auditShardPath(record, host, clone) {
   return `${record}/audit/${host}-${clone}.md`
 }
 
+// ── M2b-M2g: runtime graph, sensors, learnings, bolt, stage runners ─────────────
+
+/** Per-intent execution-truth mirror (runtime-graph.json shape, official-aligned). */
+function runtimeGraph(parsed, opts = {}) {
+  return {
+    workflow_id: opts.workflowId || (parsed.fields['Start Date'] || new Date().toISOString()),
+    scope: parsed.fields['Scope'] || 'mvp',
+    started_at: parsed.fields['Start Date'] || '',
+    status: parsed.fields['Status'] || 'Running',
+    stages: STAGES.map(s => ({ id: s.id, phase: s.phase, number: s.number, mode: s.mode, mark: parsed.checkboxes[s.id] || ' ' })),
+  }
+}
+
+/** Official required-sections sensor: >=2 H2 headings; unit-of-work-dependency needs a fenced yaml units: edge block (ok/absent/malformed/cyclic). */
+function requiredSectionsCheck(text, artifact) {
+  const headings = Array.from(String(text || '').matchAll(/^## (.+)$/gm)).map(m => m[1])
+  let edgeBlock = 'n/a'
+  let pass = headings.length >= 2
+  if (artifact === 'unit-of-work-dependency') {
+    const m = String(text || '').match(/```yaml\s*\nunits:[\s\S]*?\n```/)
+    if (!m) { edgeBlock = 'absent'; pass = false }
+    else {
+      const block = m[0]
+      const ids = Array.from(block.matchAll(/id:\s*(\S+)/g)).map(x => x[1])
+      const deps = Array.from(block.matchAll(/depends_on:\s*\[([^\]]*)\]/g)).map(x => x[1].split(',').map(t => t.trim()).filter(Boolean))
+      if (ids.length === 0) { edgeBlock = 'malformed'; pass = false }
+      else if (hasCycle(ids, deps)) { edgeBlock = 'cyclic'; pass = false }
+      else edgeBlock = 'ok'
+    }
+  }
+  return { pass, h2_count: headings.length, headings, edge_block: edgeBlock }
+}
+
+/** Kahn cycle detection over id -> depends_on edges. */
+function hasCycle(ids, deps) {
+  const graph = new Map(ids.map(id => [id, []]))
+  const indeg = new Map(ids.map(id => [id, 0]))
+  deps.forEach((list, i) => {
+    for (const d of list) {
+      if (!graph.has(d)) continue
+      graph.get(d).push(ids[i])
+      indeg.set(ids[i], (indeg.get(ids[i]) || 0) + 1)
+    }
+  })
+  const queue = ids.filter(id => (indeg.get(id) || 0) === 0)
+  let seen = 0
+  while (queue.length) {
+    const id = queue.shift()
+    seen += 1
+    for (const next of graph.get(id) || []) {
+      indeg.set(next, indeg.get(next) - 1)
+      if (indeg.get(next) === 0) queue.push(next)
+    }
+  }
+  return seen !== ids.length
+}
+
+/** Official Construction Autonomy Mode values. */
+function autonomyModeValid(mode) {
+  return ['unset', 'autonomous', 'gated'].includes(mode)
+}
+
+/** Stage-runner info for /aidlc-<slug> commands (G13). */
+function stageRunnerInfo(stageId) {
+  const s = STAGES.find(x => x.id === stageId)
+  if (!s) return null
+  return { stage: s.id, number: s.number, phase: s.phase, gate: hasGate(s.id), mode: s.mode, produces: ARTIFACT_REGISTRY[s.id] || [] }
+}
+
+/** Space memory dir (rule system, G10) and knowledge dir (Tier 2, G11). */
+function memoryDir(space) { return `aidlc/spaces/${space}/memory` }
+function knowledgeDir(space) { return `aidlc/spaces/${space}/knowledge` }
+
 // ── M1b: directive contract (engine-owned routing) ───────────────────────────
 
 const DIRECTIVE_KINDS = ['run-stage', 'ask', 'print', 'complete', 'parked', 'scope-confirm']
+
+// ── M2a: artifact registry (official produces, derived from stage frontmatter) ─
+
+/** Stage -> canonical artifact names it produces (official frontmatter, clean extraction). */
+const ARTIFACT_REGISTRY = {
+  'workspace-scaffold': [], 'workspace-detection': [], 'state-init': [],
+  'intent-capture': ['intent-statement', 'stakeholder-map', 'intent-capture-questions'],
+  'market-research': ['competitive-analysis', 'market-trends', 'build-vs-buy', 'market-research-questions'],
+  'feasibility': ['feasibility-assessment', 'constraint-register', 'raid-log', 'feasibility-questions'],
+  'scope-definition': ['scope-document', 'intent-backlog', 'scope-definition-questions'],
+  'team-formation': ['team-assessment', 'skill-matrix', 'mob-composition', 'team-formation-questions'],
+  'rough-mockups': ['wireframes', 'user-flow', 'rough-mockups-questions'],
+  'approval-handoff': ['initiative-brief', 'decision-log', 'approval-handoff-questions'],
+  'reverse-engineering': ['business-overview', 'architecture', 'code-structure', 'api-documentation', 'component-inventory', 'technology-stack', 'dependencies', 'code-quality-assessment', 'reverse-engineering-timestamp'],
+  'practices-discovery': ['team-practices', 'discovered-rules', 'evidence', 'practices-discovery-timestamp'],
+  'requirements-analysis': ['requirements', 'requirements-analysis-questions'],
+  'user-stories': ['stories', 'personas', 'user-stories-assessment', 'traceability'],
+  'refined-mockups': ['mockups', 'interaction-spec', 'design-system-mapping', 'accessibility-checklist', 'refined-mockups-questions'],
+  'domain-design': ['components', 'decisions', 'traceability'],
+  'units-generation': ['unit-of-work', 'unit-of-work-dependency', 'unit-of-work-story-map', 'traceability'],
+  'contract-design': ['contract-summary'],
+  'delivery-planning': ['bolt-plan', 'team-allocation', 'risk-and-sequencing-rationale', 'external-dependency-map', 'delivery-planning-questions'],
+  'functional-design': ['entities', 'rules', 'functional-spec', 'traceability'],
+  'nfr-requirements': ['performance-requirements', 'security-requirements', 'scalability-requirements', 'reliability-requirements', 'observability-requirements', 'tech-stack-decisions', 'traceability'],
+  'nfr-design': ['performance-design', 'security-design', 'scalability-design', 'reliability-design', 'observability-design', 'logical-components', 'traceability'],
+  'infrastructure-design': ['infrastructure-specification', 'monitoring-design', 'cicd-pipeline', 'traceability'],
+  'code-generation': ['code-generation-plan', 'unit-test-instructions', 'code-summary', 'traceability'],
+  'build-and-test': ['build-instructions', 'integration-test-instructions', 'performance-test-instructions', 'security-test-instructions', 'build-and-test-summary', 'build-test-results', 'cross-unit-traceability'],
+  'ci-pipeline': ['ci-config', 'quality-gates', 'ci-pipeline-questions'],
+  'deployment-pipeline': ['cd-config', 'deployment-strategy', 'rollback-runbook', 'deployment-pipeline-questions'],
+  'environment-provisioning': ['environment-inventory', 'validation-report', 'environment-provisioning-questions'],
+  'deployment-execution': ['deployment-log', 'smoke-test-results', 'health-check-report', 'deployment-execution-questions'],
+  'observability-setup': ['dashboards', 'alarms', 'slo-config', 'log-queries', 'tracing-config', 'anomaly-config', 'observability-setup-questions'],
+  'incident-response': ['runbooks', 'incident-plan', 'escalation-matrix', 'incident-response-questions'],
+  'performance-validation': ['load-test-plan', 'load-test-results', 'nfr-validation-matrix', 'performance-validation-questions'],
+  'feedback-optimization': ['slo-report', 'cost-analysis', 'drift-report', 'feedback-loop', 'feedback-optimization-questions'],
+}
+
+/** Canonical artifact file path under an intent record dir: <record>/<phase>/<artifact>. */
+function artifactPath(record, stageId, artifact) {
+  const s = STAGES.find(x => x.id === stageId)
+  const phase = s ? s.phase : ''
+  return `${record}/${phase}/${artifact}`
+}
+
+/** Whether an artifact name is a declared produce of the stage. */
+function isArtifactOf(stageId, artifact) {
+  return (ARTIFACT_REGISTRY[stageId] || []).includes(artifact)
+}
 
 // ── M1d: scope system (official 9-scope Stage-by-Scope matrix) ───────────────
 
@@ -261,16 +383,25 @@ function detectScope(text) {
   return 'feature'
 }
 
-/** Whether the audit shows a HUMAN_TURN after the stage's last approval gate opened (anti-autopilot). */
+/** Whether the audit shows a HUMAN_TURN after the stage's last approval gate opened (anti-autopilot).
+ * Tolerates legacy line-format entries (e.g. "- 14:53:46 USER_INPUT ...") from older sessions. */
 function hasHumanTurnSince(auditLines, stage) {
   let awaiting = null
   let human = null
   for (const line of auditLines) {
-    let e
-    try { e = JSON.parse(line) } catch (err) { continue }
-    if (!e || !e.eventType || !e.timestamp) continue
-    if (e.eventType === 'STAGE_AWAITING_APPROVAL' && e.stage === stage) awaiting = e.timestamp
-    if (e.eventType === 'HUMAN_TURN') human = e.timestamp
+    let e = null
+    try { e = JSON.parse(line) } catch (err) { e = null }
+    if (e && e.eventType && e.timestamp) {
+      if (e.eventType === 'STAGE_AWAITING_APPROVAL' && e.stage === stage) awaiting = e.timestamp
+      if (e.eventType === 'HUMAN_TURN') human = e.timestamp
+      continue
+    }
+    // legacy line format: "- HH:MM:SS EVENT ..."
+    const m = String(line).match(/^- (\d{2}:\d{2}:\d{2}) (\S+)/)
+    if (!m) continue
+    const stamp = `${new Date().toISOString().slice(0, 10)}T${m[1]}.000Z`
+    if (m[2] === 'STAGE_AWAITING_APPROVAL' && line.includes(stage)) awaiting = stamp
+    if (m[2] === 'HUMAN_TURN' || m[2] === 'USER_INPUT') human = stamp
   }
   if (!human) return false
   if (!awaiting) return true
@@ -384,6 +515,7 @@ function reportTransition(text, parsed, { stage, result, reason }) {
       patch['Current Stage'] = stage
       patch['Next Stage'] = 'none'
       patch['Status'] = 'Completed'
+      patch['Lifecycle Phase'] = curStage.phase.toUpperCase()
       events.push({ event: 'WORKFLOW_COMPLETED', fields: { scope: parsed.fields['Scope'] } })
     }
   } else if (result === 'rejected') {
@@ -417,6 +549,7 @@ function reportTransition(text, parsed, { stage, result, reason }) {
       patch['Current Stage'] = stage
       patch['Next Stage'] = 'none'
       patch['Status'] = 'Completed'
+      patch['Lifecycle Phase'] = curStage.phase.toUpperCase()
       events.push({ event: 'WORKFLOW_COMPLETED', fields: { scope: parsed.fields['Scope'] } })
     }
   } else {
@@ -515,6 +648,12 @@ function reportTransition(text, parsed, { stage, result, reason }) {
       await appendAudit(cwd, 'WORKFLOW_STARTED', { scope: scope || 'mvp', request: userInput || '', space, label }, rec)
       const text = defaultState({ project: project || 'Project', projectType, scope: scope || 'mvp', cwd: rootPath, space, label })
       await writeState(cwd, text)
+      // M2d/M2e: bootstrap space memory + knowledge dirs (official layout)
+      await fs.writeText(await fs.resolve(`${memoryDir(space)}/README.md`, { cwd }), '# AI-DLC Space Memory\n\nRule layers: org.md / team.md / project.md / phases/*.md\n')
+      await fs.writeText(await fs.resolve(`${knowledgeDir(space)}/README.md`, { cwd }), '# AI-DLC Team Knowledge (Tier 2)\n\nCompany standards and conventions.\n')
+      // M2b: materialize the execution-truth mirror
+      const st0 = await readState(cwd)
+      await fs.writeText(await fs.resolve(`${rec}/runtime-graph.json`, { cwd }), JSON.stringify(runtimeGraph(st0.parsed), null, 2) + '\n')
       return `CREATED: aidlc-state.md (projectType=${projectType}). Workflow Running at Initialization 0.1 workspace-scaffold.`
     }
 
@@ -658,8 +797,83 @@ function reportTransition(text, parsed, { stage, result, reason }) {
         const out = reportTransition(st.text, st.parsed, { stage: args.stage, result: args.result, reason: args.reason })
         for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
         await writeState(cwd, out.text)
+        // M2b: refresh the execution-truth mirror
+        const after = await readState(cwd)
+        const rec2 = await recordPath(after.parsed, '')
+        await fs.writeText(await fs.resolve(`${rec2}/runtime-graph.json`, { cwd }), JSON.stringify(runtimeGraph(after.parsed), null, 2) + '\n')
         const mark = parseState(out.text).checkboxes[args.stage]
         return `COMMITTED: ${args.stage} [${mark}] via ${args.result}; events: ${out.events.map(e => e.event).join(', ')}`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_artifact',
+      'Write a stage artifact (registry-validated) and emit ARTIFACT_CREATED/UPDATED. Path follows <record>/<phase>/<artifact>.',
+      { action: { type: 'string', required: true }, stage: { type: 'string', required: true }, artifact: { type: 'string', required: true }, text: { type: 'string', required: true }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        if (!isArtifactOf(args.stage, args.artifact)) return `REJECTED: ${args.artifact} is not a declared produce of ${args.stage}.`
+        const rec = await recordPath(st.parsed, '')
+        const file = artifactPath(rec, args.stage, args.artifact)
+        const target = await fs.resolve(file, { cwd })
+        const info = await fs.stat(target)
+        await fs.writeText(target, String(args.text).replace(/\\n/g, '\n') + (String(args.text).endsWith('\n') ? '' : '\n'))
+        const event = info ? 'ARTIFACT_UPDATED' : 'ARTIFACT_CREATED'
+        await appendAudit(cwd, event, { stage: args.stage, artifact: args.artifact, path: file })
+        return `${event}: ${file}`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_sensor',
+      'Run a deterministic sensor on a produced artifact. required-sections: >=2 H2 headings; unit-of-work-dependency also needs a fenced yaml units: edge block.',
+      { artifact: { type: 'string', required: true }, path: { type: 'string', required: true }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const target = await fs.resolve(args.path, { cwd })
+        const info = await fs.stat(target)
+        if (!info) return 'NO_ARTIFACT'
+        const text = await fs.readText(target)
+        await appendAudit(cwd, 'SENSOR_FIRED', { artifact: args.artifact, sensor: 'required-sections' })
+        const r = requiredSectionsCheck(text, args.artifact)
+        await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor: 'required-sections', h2_count: r.h2_count, edge_block: r.edge_block })
+        return r.pass ? `SENSOR_PASSED: ${args.artifact} (h2=${r.h2_count}, edge=${r.edge_block})` : `SENSOR_FAILED: ${args.artifact} (h2=${r.h2_count}, edge=${r.edge_block})`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_learnings',
+      '§13 learnings ritual (simplified): append a confirmed learning to <space>/memory/project.md and emit RULE_LEARNED.',
+      { text: { type: 'string', required: true }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        const space = st.parsed.fields['Active Space'] || 'dev'
+        const file = `${memoryDir(space)}/project.md`
+        const target = await fs.resolve(file, { cwd })
+        const info = await fs.stat(target)
+        const prev = info ? (await fs.readText(target)).replace(/\n?$/, '\n') : ''
+        await fs.writeText(target, `${prev}## ${new Date().toISOString().slice(0, 10)}\n\n${args.text}\n`)
+        await appendAudit(cwd, 'RULE_LEARNED', { text: args.text })
+        return `RULE_LEARNED: ${file}`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_bolt',
+      'Bolt model control: start/complete/fail a Bolt, or set Construction Autonomy Mode (unset|autonomous|gated).',
+      { action: { type: 'string', required: true }, bolt: { type: 'string' }, mode: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        if (args.action === 'set-autonomy') {
+          if (!autonomyModeValid(args.mode)) return `REJECTED: mode must be unset|autonomous|gated`
+          await appendAudit(cwd, 'AUTONOMY_MODE_SET', { mode: args.mode })
+          const patch = { 'Construction Autonomy Mode': args.mode }
+          await writeState(cwd, applyPatch(st.text, st.parsed, patch))
+          return `AUTONOMY_MODE_SET: ${args.mode}`
+        }
+        const bolt = args.bolt || 'bolt-1'
+        const ev = args.action === 'start' ? 'BOLT_STARTED' : args.action === 'complete' ? 'BOLT_COMPLETED' : args.action === 'fail' ? 'BOLT_FAILED' : null
+        if (!ev) return `unknown action ${args.action} (start|complete|fail|set-autonomy)`
+        await appendAudit(cwd, ev, { bolt })
+        return `${ev}: ${bolt}`
       }))
 
     harness.registerTool(ctx, tool('aidlc_human_turn',
@@ -743,6 +957,15 @@ function reportTransition(text, parsed, { stage, result, reason }) {
           }
         },
       })
+
+      for (const st of STAGES) {
+        register('aidlc-' + st.id, `Run stage ${st.number} ${st.id} (${st.phase}, ${st.mode}) — route directive + stage info.`, '', async (cwd) => {
+          const stx = await readState(cwd)
+          const info = stageRunnerInfo(st.id)
+          if (!stx) return `NO_STATE: run /aidlc intent first.\nStage ${st.id}: ${JSON.stringify(info)}`
+          return JSON.stringify({ directive: routeDirective(stx.parsed), stage: info })
+        })
+      }
 
       register('aidlc', 'AIDLC workflow control: report, status, next, gate, intent.', 'report | status [stage] | next <stage> | gate <phase> | intent <space> <label> [scope]', async (cwd, raw) => {
         const args = raw.trim().split(/\s+/).filter(Boolean)
