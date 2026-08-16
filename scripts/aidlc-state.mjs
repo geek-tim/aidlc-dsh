@@ -259,16 +259,25 @@ export function detectScope(text) {
   return 'feature'
 }
 
-/** Whether the audit shows a HUMAN_TURN after the stage's last approval gate opened (anti-autopilot). */
+/** Whether the audit shows a HUMAN_TURN after the stage's last approval gate opened (anti-autopilot).
+ * Tolerates legacy line-format entries (e.g. "- 14:53:46 USER_INPUT ...") from older sessions. */
 export function hasHumanTurnSince(auditLines, stage) {
   let awaiting = null
   let human = null
   for (const line of auditLines) {
-    let e
-    try { e = JSON.parse(line) } catch (err) { continue }
-    if (!e || !e.eventType || !e.timestamp) continue
-    if (e.eventType === 'STAGE_AWAITING_APPROVAL' && e.stage === stage) awaiting = e.timestamp
-    if (e.eventType === 'HUMAN_TURN') human = e.timestamp
+    let e = null
+    try { e = JSON.parse(line) } catch (err) { e = null }
+    if (e && e.eventType && e.timestamp) {
+      if (e.eventType === 'STAGE_AWAITING_APPROVAL' && e.stage === stage) awaiting = e.timestamp
+      if (e.eventType === 'HUMAN_TURN') human = e.timestamp
+      continue
+    }
+    // legacy line format: "- HH:MM:SS EVENT ..."
+    const m = String(line).match(/^- (\d{2}:\d{2}:\d{2}) (\S+)/)
+    if (!m) continue
+    const stamp = `${new Date().toISOString().slice(0, 10)}T${m[1]}.000Z`
+    if (m[2] === 'STAGE_AWAITING_APPROVAL' && line.includes(stage)) awaiting = stamp
+    if (m[2] === 'HUMAN_TURN' || m[2] === 'USER_INPUT') human = stamp
   }
   if (!human) return false
   if (!awaiting) return true

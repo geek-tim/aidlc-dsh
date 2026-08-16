@@ -8,7 +8,15 @@
  *  - 被玩家炮弹击中时销毁（World 处理），击毁得分 score。
  *
  * 敌军不因越界而销毁：World 每帧用 clampEntity 将其约束在战场内（保持在场内追击）。
+ *
+ * Bolt 4 打磨：开局射击延迟随机化 —— 出生时 fireTimer 初始化为
+ * 0 ~ INITIAL_FIRE_DELAY_MAX 秒内的随机值（而非 0），避免所有敌军
+ * 在同一帧齐射（修复 Bolt 2 遗留的“开局齐射”问题）；可通过 config
+ * 的 initialFireDelay 显式指定（测试用）。
  */
+
+/** 开局射击延迟上限（秒）：0 ~ 0.5s 随机。 */
+export const INITIAL_FIRE_DELAY_MAX = 0.5;
 
 export class Enemy {
   /**
@@ -16,6 +24,7 @@ export class Enemy {
    * @param {number} y 初始 y
    * @param {{size?: number, speed?: number, ai?: 'chase'|'patrol',
    *          fireInterval?: number, score?: number,
+   *          initialFireDelay?: number,
    *          patrolDirX?: number, patrolDirY?: number}} [config]
    */
   constructor(x, y, config = {}) {
@@ -27,7 +36,8 @@ export class Enemy {
     this.speed = config.speed ?? 40; // px/s（默认慢于玩家 120）
     this.ai = config.ai ?? 'chase'; // 'chase' | 'patrol'
     this.fireInterval = config.fireInterval ?? 1.6; // 射击间隔（秒）
-    this.fireTimer = 0; // 剩余冷却（秒），0 即立即可开火
+    // Bolt 4：开局延迟随机化（0-0.5s），显式传入 initialFireDelay 时用之（测试）
+    this.fireTimer = config.initialFireDelay ?? Math.random() * INITIAL_FIRE_DELAY_MAX;
     this.score = config.score ?? 100; // 被击毁时奖励得分
 
     this.hullAngle = 0; // 车体朝向（弧度，0 = 朝右）

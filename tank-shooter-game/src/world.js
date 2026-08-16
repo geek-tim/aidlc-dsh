@@ -1,13 +1,15 @@
 /**
  * world.js —— World：简单世界容器（Bolt 2：敌军系统 + 计分系统；
- * Bolt 3：多关卡加载 + 受击无敌帧 + 胜负事件上报）。
+ * Bolt 3：多关卡加载 + 受击无敌帧 + 胜负事件上报；
+ * Bolt 4：爆炸特效 + 受击红闪 + 敌军开局射击延迟透传）。
  *
  * 持有玩家、敌军与炮弹列表，负责实体生成 / 销毁，并驱动每个固定时间步的模拟。
  * 纯逻辑层，不接触 Canvas。
  *
  * 交战规则（rules.md）：
- *  - R6 玩家炮弹命中敌军 → 敌军销毁 + 得分 +100；
- *  - R8 敌军炮弹命中玩家 → 玩家 HP -1（Bolt 3：受击进入 1s 无敌帧）；
+ *  - R6 玩家炮弹命中敌军 → 敌军销毁 + 得分 +100（Bolt 4：同时生成爆炸特效）；
+ *  - R8 敌军炮弹命中玩家 → 玩家 HP -1（Bolt 3：受击进入 1s 无敌帧；
+ *    Bolt 4：命中时触发受击红闪 hitFlash）；
  *  - 炮弹越界销毁；敌军不出界销毁（clampEntity 保持在场内追击）。
  *
  * 关卡（Bolt 3）：loadLevel(index) 从 levels.js 读取关卡配置，
@@ -18,6 +20,7 @@
 import { Player } from './player.js';
 import { Enemy } from './enemy.js';
 import { Projectile } from './projectile.js';
+import { Explosion } from './explosion.js';
 import { LEVELS } from './levels.js';
 import {
   aabbOverlap,
@@ -28,6 +31,9 @@ import {
 
 const PROJECTILE_OUT_MARGIN = 24; // 炮弹销毁判定的外扩边距（px）
 const ENEMY_SPAWN_MIN_DIST = 160; // 敌军出生点与玩家出生点的最小距离（px）
+
+/** 受击红闪持续时长（秒），渲染层据此绘制屏幕红闪（Bolt 4）。 */
+export const HIT_FLASH_DURATION = 0.25;
 
 export class World {
   /**
@@ -45,7 +51,9 @@ export class World {
     this.player = new Player(width / 2, height / 2);
     this.projectiles = [];
     this.enemies = [];
+    this.explosions = []; // 爆炸特效（Bolt 4）
     this.score = 0; // 击毁敌军得分（+100/个，实时更新）
+    this.hitFlash = 0; // 受击红闪剩余时长（秒），>0 时渲染层画红闪（Bolt 4）
 
     // Bolt 3：关卡元信息（loadLevel 会维护它们）
     this.levelIndex = 0; // 当前关卡索引（0 起）
@@ -73,15 +81,20 @@ export class World {
     this.levelCount = LEVELS.length;
     this.currentLevel = level;
 
-    // 敌军配置：关卡默认值 + 显式覆盖（兼容 Bolt 2 的 options 字段名）
+    // 敌军配置：关卡默认值 + 显式覆盖（兼容 Bolt 2 的 options 字段名；
+    // Bolt 4 增加 initialFireDelay 透传，用于确定性测试/开局延迟）
     this.enemyCount = overrideConfig.enemyCount ?? level.enemyCount;
     this.enemyConfig = {
       speed: overrideConfig.enemySpeed ?? level.enemySpeed,
       fireInterval: overrideConfig.enemyFireInterval ?? level.enemyFireInterval,
       ai: overrideConfig.enemyAi ?? 'chase',
+      initialFireDelay: overrideConfig.initialFireDelay,
     };
 
     this.resetPlayer();
+    // Bolt 4：加载新关时清空上一关遗留的特效
+    this.explosions = [];
+    this.hitFlash = 0;
     this.spawnEnemies(this.enemyCount);
   }
 
@@ -158,6 +171,10 @@ export class World {
     // --- 炮弹：推进 ---
     for (const p of this.projectiles) p.update(dt);
 
+    // --- Bolt 4：受击红闪计时 + 爆炸特效推进 ---
+    this.hitFlash = Math.max(0, this.hitFlash - dt);
+    this.explosions = this.explosions.filter((e) => e.update(dt));
+
     // --- 碰撞与交战 ---
     let gameOver = false;
     const survivors = [];
@@ -171,11 +188,12 @@ export class World {
       let consumed = false;
 
       if (p.owner === 'player') {
-        // R6: 玩家炮弹命中敌军 → 敌军销毁 + 得分
+        // R6: 玩家炮弹命中敌军 → 敌军销毁 + 得分 + 爆炸特效（Bolt 4）
         for (let i = 0; i < this.enemies.length; i++) {
           if (aabbOverlap(pBox, this.enemies[i].getAABB())) {
-            this.score += this.enemies[i].score;
-            this.enemies.splice(i, 1);
+            const killed = this.enemies.splice(i, 1)[0];
+            this.score += killed.score;
+            this.explosions.push(new Explosion(killed.x, killed.y));
             consumed = true;
             break;
           }
@@ -184,7 +202,10 @@ export class World {
         // R8 (Bolt 3): 敌军炮弹命中玩家 → 尝试扣血（无敌帧内不扣血，炮弹仍被消耗）
         if (aabbOverlap(pBox, this.player.getAABB())) {
           const damaged = this.player.takeDamage();
-          if (damaged && this.player.hp <= 0) gameOver = true;
+          if (damaged) {
+            this.hitFlash = HIT_FLASH_DURATION; // Bolt 4：受击红闪
+            if (this.player.hp <= 0) gameOver = true;
+          }
           consumed = true;
         }
       }

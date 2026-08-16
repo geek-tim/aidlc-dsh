@@ -1,0 +1,20 @@
+# Test Results — 坦克射击小游戏 (mvp)
+
+## npm test（node:test）
+
+# tests 78
+# pass 78
+# fail 0
+# duration ~237ms
+
+## node --check
+
+13/13 src files pass.
+
+## 断言分布（159 total）
+
+engine 39 / world 32 / player 28 / enemy 17 / physics 15 / storage 10 / levelselect 9 / explosion 9
+
+## 验收
+
+全部通过。

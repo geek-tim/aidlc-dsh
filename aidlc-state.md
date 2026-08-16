@@ -25,11 +25,11 @@
 
 ## Execution Plan Summary
 - **Total Stages**: 26
-- **Completed**: 30
+- **Completed**: 31
 - **In Progress**: workspace-scaffold
 
 ## Runtime State
-- **Revision Count**: 26
+- **Revision Count**: 28
 - **Active Space**: dev
 - **Intent Label**: 260816-tank-shooter
 
@@ -38,7 +38,7 @@
 - **Initialization**: Active
 - **Ideation**: Verified
 - **Inception**: Verified
-- **Construction**: Active
+- **Construction**: Verified
 - **Operation**: Skipped
 
 ## Stage Progress
@@ -74,8 +74,8 @@
 - [S] nfr-design — SKIP: NFR patterns covered by ADR-003 fixed timestep
 - [S] infrastructure-design — SKIP: static frontend, no infra
 - [x] code-generation — EXECUTE
-- [-] build-and-test — EXECUTE
-- [ ] ci-pipeline — EXECUTE
+- [x] build-and-test — EXECUTE
+- [S] ci-pipeline — SKIP: local game, no CI
 
 ### OPERATION PHASE
 - [S] deployment-pipeline — SKIP: phase not in v1 scope
@@ -87,10 +87,10 @@
 - [S] feedback-optimization — SKIP: phase not in v1 scope
 
 ## Current Status
-- **Lifecycle Phase**: CONSTRUCTION
-- **Current Stage**: build-and-test
-- **Next Stage**: ci-pipeline
-- **Status**: Running
+- **Lifecycle Phase**: COMPLETED
+- **Current Stage**: ci-pipeline
+- **Next Stage**: none (workflow complete)
+- **Status**: Completed
 - **Construction Autonomy Mode**: autonomous (user chose continue; phase-end gate only)
 - **Last Updated**: 2026-08-16T06:31:11.355Z
 

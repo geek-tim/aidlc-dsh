@@ -3,13 +3,17 @@
  *
  * 把原始按键与鼠标事件归一化为“动作状态”（up/down/left/right/fire），
  * 供逻辑层消费；并提供 wasJustPressed() 边沿检测（如按 Enter 开始）。
+ * Bolt 4 扩展：C（关卡选择）、P（暂停）、数字键 1/2/3（直达关卡）的
+ * 边沿检测，以及鼠标左键“刚按下”边沿（wasMousePressed，关卡卡片点击用）。
  */
 
 // 游戏用到的按键码：keydown 时 preventDefault，避免箭头键/空格滚动页面
 const GAME_KEYS = new Set([
   'KeyW', 'KeyA', 'KeyS', 'KeyD',
   'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-  'Space', 'Enter', 'Escape', // Escape（Bolt 3：GAME_OVER 时返回主菜单）
+  'Space', 'Enter', 'Escape', // Escape：GAME_OVER/选关返回、PAUSED 退出（Bolt 3/4）
+  'KeyC', 'KeyP', // Bolt 4：C 选关、P 暂停
+  'Digit1', 'Digit2', 'Digit3', // Bolt 4：数字键直达关卡
 ]);
 
 export class InputSystem {
@@ -28,6 +32,7 @@ export class InputSystem {
       y: canvas.height / 2,
       down: false, // 左键按住
     };
+    this._prevMouseDown = false; // 上一真实帧的左键状态（鼠标边沿检测用，Bolt 4）
 
     this._bindEvents();
   }
@@ -89,8 +94,14 @@ export class InputSystem {
     return this.keys.has(code) && !this._prevKeys.has(code);
   }
 
+  /** 边沿检测：鼠标左键是否在“本真实帧”内刚被按下（Bolt 4 关卡卡片点击用）。 */
+  wasMousePressed() {
+    return this.mouse.down && !this._prevMouseDown;
+  }
+
   /** 每真实帧结束时调用，推进边沿检测状态。 */
   endFrame() {
     this._prevKeys = new Set(this.keys);
+    this._prevMouseDown = this.mouse.down;
   }
 }

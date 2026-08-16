@@ -38,3 +38,9 @@
 - `node scripts/aidlc-state.test.mjs`（扩展断言：事件表、JSON 格式、分片路径、gate 状态转换、scope 网格、route directive）
 - 集成：M1a-M1e 每步在 `aidlc-e2e` 重跑最小 intent；最终 `/aidlc` 命令走 route→report 循环
 - 兼容：`aidlc-state.md` 格式不变（schema v8）；audit 从工作区根迁移到 `<record>/audit/`（记入 COMPATIBILITY.md 偏差更新）
+
+## 执行勘误（2026-08-16 验收记录）
+
+1. **跨会话审计兼容**：旧会话（旧插件/降级模式）写行式文本审计到 `<workspace>/audit/`，M1 JSON 解析会跳过——`hasHumanTurnSince` 已加行式容错（识别 `- HH:MM:SS HUMAN_TURN|USER_INPUT ...` 与 `STAGE_AWAITING_APPROVAL`），旧格式下 HUMAN_TURN 门禁仍生效。
+2. **Workflow 完成时 Lifecycle Phase 字段未更新**（显示 INITIALIZATION，应为 OPERATION/终态）——小瑕疵，列入 M2 修复。
+3. **方案 C（tank-shooter 只读验收）结论**：状态/产物/引擎读取正常；另一个会话 autonomy 字段为自由文本 `"autonomous (user chose continue; phase-end gate only)"`（非官方枚举），互换工具需容忍。

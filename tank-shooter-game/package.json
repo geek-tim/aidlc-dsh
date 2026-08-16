@@ -1,0 +1,14 @@
+{
+  "name": "tank-shooter-game",
+  "version": "1.0.0",
+  "private": true,
+  "description": "坦克射击小游戏 —— 纯 Canvas 零依赖的网页坦克射击游戏（MVP 最终 Bolt）",
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check src/main.js && node --check src/engine.js && node --check src/input.js && node --check src/player.js && node --check src/enemy.js && node --check src/projectile.js && node --check src/physics.js && node --check src/levels.js && node --check src/renderer.js && node --check src/world.js && node --check src/explosion.js && node --check src/storage.js && node --check src/levelselect.js"
+  },
+  "engines": {
+    "node": ">=18.13.0"
+  }
+}
