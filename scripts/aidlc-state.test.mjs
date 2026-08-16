@@ -1,4 +1,4 @@
-import { STATE_VERSION, PHASES, STAGES, GATE_ARTIFACTS, defaultState, parseState, stageOrder, gateRequired, auditEntry, EVENTS, auditJson, auditShardPath, routeDirective, reportTransition, applyPatch, SCOPES, stagesForScope, detectScope, hasHumanTurnSince, ARTIFACT_REGISTRY, artifactPath, isArtifactOf, runtimeGraph, requiredSectionsCheck, autonomyModeValid, stageRunnerInfo, memoryDir, knowledgeDir } from './aidlc-state.mjs'
+import { STATE_VERSION, PHASES, STAGES, GATE_ARTIFACTS, defaultState, parseState, stageOrder, gateRequired, auditEntry, EVENTS, auditJson, auditShardPath, routeDirective, reportTransition, applyPatch, SCOPES, stagesForScope, detectScope, hasHumanTurnSince, ARTIFACT_REGISTRY, artifactPath, isArtifactOf, runtimeGraph, requiredSectionsCheck, autonomyModeValid, stageRunnerInfo, memoryDir, knowledgeDir, classifyStateVersion, parkPatch, unparkPatch, jumpResolve, jumpExecute, doctorReport, usageLedgerPath, emptyUsageLedger, foldUsageLedger, swarmPrepare, swarmCheck, swarmFinalize, reviewPath, reviewTransition, worktreeCmd, worktreeEvent } from './aidlc-state.mjs'
 
 let passed = 0, failed = 0
 function check(name, cond) {
@@ -134,6 +134,97 @@ check('final complete sets Lifecycle Phase', parseState(fr.text).fields['Lifecyc
 
 
 check('uow-dep acyclic with edge', requiredSectionsCheck('## Graph\n\n```yaml\nunits:\n- id: u1\n- id: u2\n  depends_on: [u1]\n```\n', 'unit-of-work-dependency').edge_block === 'ok')
+
+// ── M3a: classifyStateVersion + park/unpark ──────────────────────────────────
+check('classify v8 ok', classifyStateVersion(`- **State Version**: ${STATE_VERSION}\n`).ok === true)
+check('classify pre-v8 refused', classifyStateVersion('- **State Version**: 7\n').kind === 'pre-v8' && classifyStateVersion('- **State Version**: 7\n').ok === false)
+check('classify future refused', classifyStateVersion('- **State Version**: 9\n').kind === 'future' && classifyStateVersion('- **State Version**: 9\n').ok === false)
+check('classify missing flagged', classifyStateVersion('# no version\n').kind === 'missing')
+const parked = parkPatch(state, parseState(state), 'user break')
+const parkParsed = parseState(parked.text)
+check('park adds Parked field', !!parkParsed.fields['Parked'])
+check('park adds Parked At Stage', parkParsed.fields['Parked At Stage'] === 'workspace-scaffold')
+check('park emits WORKFLOW_PARKED', parked.events[0].event === 'WORKFLOW_PARKED')
+let parkThrew = false
+try { parkPatch(parked.text, parkParsed, 'again') } catch (e) { parkThrew = true }
+check('park refuses double-park', parkThrew)
+const unparked = unparkPatch(parked.text, parkParsed)
+check('unpark removes Parked', parseState(unparked.text).fields['Parked'] === undefined)
+check('unpark emits WORKFLOW_UNPARKED', unparked.events[0].event === 'WORKFLOW_UNPARKED')
+check('unpark of unparked emits nothing', unparkPatch(state, parseState(state)).events.length === 0)
+// route respects parked (stale-by-progress: Parked At Stage === Current Stage)
+const parkedRoute = routeDirective(parkParsed)
+check('route on parked emits parked directive', parkedRoute.kind === 'parked')
+
+// ── M3b: jump ────────────────────────────────────────────────────────────────
+const jr = jumpResolve(parseState(state), 'requirements-analysis')
+check('jumpResolve forward valid', jr.valid === true && jr.direction === 'forward' && jr.target_slug === 'requirements-analysis')
+check('jumpResolve unknown invalid', jumpResolve(parseState(state), 'nope').valid === false)
+// forward: intermediate in-flight stages get [S], target [-]
+const mid = applyPatch(state, parseState(state), { checkboxes: { 'workspace-scaffold': 'x', 'intent-capture': '-' }, 'Current Stage': 'intent-capture', 'Next Stage': 'scope-definition' })
+const jrBack = jumpResolve(parseState(mid), 'workspace-scaffold')
+check('jumpResolve backward from mid', jrBack.valid === true && jrBack.direction === 'backward' && jrBack.affected_stages.includes('intent-capture'))
+const je = jumpExecute(mid, parseState(mid), 'requirements-analysis', 'forward')
+const jeParsed = parseState(je.text)
+check('jump forward marks target [-]', jeParsed.checkboxes['requirements-analysis'] === '-')
+check('jump forward emits STAGE_JUMPED', je.events.some(e => e.event === 'STAGE_JUMPED'))
+check('jump forward current stage updated', jeParsed.fields['Current Stage'] === 'requirements-analysis')
+check('jump forward lifecycle updated', jeParsed.fields['Lifecycle Phase'] === 'INCEPTION')
+check('jump forward skips intermediates', jeParsed.checkboxes['market-research'] === 'S')
+check('jump forward current was in-flight -> S', jeParsed.checkboxes['intent-capture'] === 'S')
+// backward: reset target + downstream; target becomes [-] (official behavior)
+const back = jumpExecute(mid, parseState(mid), 'workspace-scaffold', 'backward')
+const backParsed = parseState(back.text)
+check('jump backward target in-progress', backParsed.checkboxes['workspace-scaffold'] === '-')
+check('jump backward resets downstream', backParsed.checkboxes['intent-capture'] === ' ')
+// redo: reset target only
+const redo = jumpExecute(state, parseState(state), 'workspace-scaffold', 'redo')
+check('jump redo resets target to in-progress', parseState(redo.text).checkboxes['workspace-scaffold'] === '-')
+
+// ── M3c: doctor ──────────────────────────────────────────────────────────────
+const dr = doctorReport(state, parseState(state))
+check('doctor ok on fresh state', dr.ok === true)
+const corrupt = applyPatch(state, parseState(state), { checkboxes: { 'workspace-scaffold': 'Z' }, 'Current Stage': 'made-up-stage' })
+const dr2 = doctorReport(corrupt, parseState(corrupt))
+check('doctor flags illegal mark', dr2.issues.some(i => i.includes('illegal mark')))
+check('doctor flags unknown current', dr2.issues.some(i => i.includes('made-up-stage')))
+
+// ── M3d: usage ───────────────────────────────────────────────────────────────
+const led = foldUsageLedger(null, { tokensIn: 100, tokensOut: 50, model: 'm', stage: 'intent-capture' })
+check('usage ledger totals', led.totals.in === 100 && led.totals.out === 50)
+check('usage ledger byStage', led.byStage['intent-capture'].calls === 1 && led.byStage['intent-capture'].in === 100)
+const led2 = foldUsageLedger(led, { tokensIn: 30, tokensOut: 20, model: 'm', stage: 'intent-capture' })
+check('usage ledger folds', led2.totals.in === 130 && led2.byStage['intent-capture'].calls === 2)
+check('usage ledger path', usageLedgerPath() === 'aidlc/.aidlc-sessions/usage-ledger.json')
+
+// ── M3e: swarm ───────────────────────────────────────────────────────────────
+const sp = swarmPrepare(['u1', 'u2', 'u3', 'u4', 'u5'], { batch: 2 })
+check('swarmPrepare batches', sp.valid && sp.batches.length === 3 && sp.batches[0].length === 2)
+check('swarmPrepare empty invalid', swarmPrepare([], {}).valid === false)
+check('swarmCheck green', swarmCheck('u1', { green: true }).converged === true)
+check('swarmCheck red', swarmCheck('u1', { green: false }).reason === 'red')
+check('swarmCheck tampered', swarmCheck('u1', { green: true, tampered: true }).reason === 'tampered')
+const sf = swarmFinalize(['u1', 'u2'], { u1: { unit: 'u1', converged: true, reason: 'green' }, u2: { unit: 'u2', converged: false, reason: 'red' }, u3: { unit: 'u3', converged: true, reason: 'green' } })
+check('swarmFinalize merges genuine', sf.merged.includes('u1') && !sf.merged.includes('u2'))
+check('swarmFinalize fails red + declined', sf.failed.includes('u2') && sf.failed.includes('u3'))
+check('swarmFinalize reasons', sf.reasons.u2 === 'red' && sf.reasons.u3 === 'declined')
+
+// ── M3f: reviewer ────────────────────────────────────────────────────────────
+const rq = reviewTransition(state, parseState(state), { stage: 'intent-capture', action: 'request' })
+check('review request emits REVIEW_REQUESTED', rq.events[0].event === 'REVIEW_REQUESTED')
+const rc1 = reviewTransition(state, parseState(state), { stage: 'intent-capture', action: 'complete', verdict: 'approved', round: 1 })
+check('review complete approved', rc1.approved === true && rc1.events[0].event === 'REVIEW_COMPLETED')
+const rc2 = reviewTransition(state, parseState(state), { stage: 'intent-capture', action: 'complete', verdict: 'changes', notes: 'major rework', round: 2 })
+check('review round 2 changes emits class change', rc2.events.some(e => e.event === 'REVIEW_CLASS_CHANGED') && rc2.approved === false)
+const rc3 = reviewTransition(state, parseState(state), { stage: 'intent-capture', action: 'complete', verdict: 'changes', round: 3 })
+check('review round 3 blocked', rc3.blocked === true && rc3.events[0].event === 'REVIEW_FREEZE_BLOCKED')
+check('reviewPath', reviewPath('aidlc/spaces/dev/intents/260816-x', 'intent-capture') === 'aidlc/spaces/dev/intents/260816-x/ideation/intent-capture-review.md')
+
+// ── M3g: worktree ────────────────────────────────────────────────────────────
+check('worktreeCmd list', worktreeCmd('list').startsWith('git '))
+check('worktreeCmd create branch', worktreeCmd('create', { name: 'w1' }).includes('-b bolt/w1'))
+check('worktreeEvent create', worktreeEvent('create') === 'WORKTREE_CREATED')
+check('worktreeEvent list null', worktreeEvent('list') === null)
 
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

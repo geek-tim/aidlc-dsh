@@ -4,6 +4,7 @@ return {
     if (fs === undefined) return
 
                         // ==== stateEngine begin (inlined from scripts/aidlc-state.mjs) ====
+// ==== stateEngine begin ====
 const STATE_VERSION = '8'
 
 const PHASES = [
@@ -438,6 +439,13 @@ function routeDirective(parsed, opts = {}) {
   const status = parsed.fields['Status'] || 'Running'
   if (status === 'Completed') return { kind: 'complete', workflow: true }
   if (opts.parked) return { kind: 'parked', message: opts.parked }
+  // M3: parked workflow — stale-by-progress guard: only emit parked while
+  // Parked At Stage still equals Current Stage (official issue #367 semantics)
+  const parkedAt = (parsed.fields['Parked At Stage'] || '').trim()
+  const currentSlugNow = parsed.fields['Current Stage'] || ''
+  if (parsed.fields['Parked'] && parkedAt.length > 0 && parkedAt === currentSlugNow) {
+    return { kind: 'parked', message: `Workflow parked at "${parkedAt}". Resume with /aidlc resume.` }
+  }
   const scope = parsed.fields['Scope'] || 'mvp'
   const execIds = stagesForScope(scope)
   let current = parsed.fields['Current Stage'] || null
@@ -560,7 +568,298 @@ function reportTransition(text, parsed, { stage, result, reason }) {
   }
   return { text: applyPatch(text, parsed, patch), events }
 }
-    // ==== stateEngine end ====
+
+// ==== M3: classifyStateVersion — official version guard semantics ====
+
+function classifyStateVersion(text) {
+  const m = String(text || '').match(/^- \*\*State Version\*\*: *(\S+)\s*$/m)
+  if (!m) return { kind: 'missing', version: null, ok: false, message: 'state file has no State Version field (pre-v8 format?)' }
+  const version = m[1]
+  if (version === STATE_VERSION) return { kind: 'v8', version, ok: true, message: `state version ${version} matches engine` }
+  const numeric = parseInt(version, 10)
+  if (!Number.isNaN(numeric) && numeric < parseInt(STATE_VERSION, 10)) {
+    return { kind: 'pre-v8', version, ok: false, message: `state version ${version} predates engine v${STATE_VERSION} — refuse to advance` }
+  }
+  return { kind: 'future', version, ok: false, message: `state version ${version} is newer than engine v${STATE_VERSION} — refuse to advance` }
+}
+
+// ==== M3: park / unpark — runtime-only fields in ## Runtime State ====
+
+function insertRuntimeField(text, name, value) {
+  const anchor = /^## Runtime State\s*$/m
+  if (!anchor.test(text)) throw new Error('state has no ## Runtime State section')
+  return text.replace(anchor, `## Runtime State\n- **${name}**: ${value}`)
+}
+
+function removeRuntimeField(text, name) {
+  const re = new RegExp(`^- \\*\\*${name}\\*\\*: .*$\\n?`, 'm')
+  return re.test(text) ? text.replace(re, '') : text
+}
+
+function parkPatch(text, parsed, reason) {
+  if ((parsed.fields['Status'] || 'Running') === 'Completed') throw new Error('cannot park a completed workflow')
+  if (parsed.fields['Parked']) throw new Error('workflow already parked')
+  const ts = new Date().toISOString()
+  const stage = parsed.fields['Current Stage'] || 'state-init'
+  let out = insertRuntimeField(text, 'Parked', ts)
+  out = insertRuntimeField(out, 'Parked At Stage', stage)
+  return { text: out, events: [{ event: 'WORKFLOW_PARKED', fields: { stage, reason: reason || '', timestamp: ts } }] }
+}
+
+function unparkPatch(text, parsed) {
+  const wasParked = !!parsed.fields['Parked']
+  let out = removeRuntimeField(text, 'Parked')
+  out = removeRuntimeField(out, 'Parked At Stage')
+  const events = wasParked ? [{ event: 'WORKFLOW_UNPARKED', fields: {} }] : []
+  return { text: out, events }
+}
+
+// ==== M3: jump — resolve (read-only) + execute (write) ====
+
+function effectiveInScope(parsed, slug) {
+  const scope = parsed.fields['Scope'] || 'mvp'
+  return stagesForScope(scope).includes(slug)
+}
+
+function jumpResolve(parsed, targetSlug) {
+  const targetIdx = stageOrder(targetSlug)
+  if (targetIdx < 0) return { valid: false, error: `unknown stage ${targetSlug}` }
+  if (!effectiveInScope(parsed, targetSlug)) {
+    return { valid: false, error: `stage ${targetSlug} is skipped for scope ${parsed.fields['Scope'] || 'mvp'}` }
+  }
+  const currentSlug = parsed.fields['Current Stage'] || 'state-init'
+  const currentIdx = stageOrder(currentSlug)
+  const direction = targetIdx > currentIdx ? 'forward' : targetIdx < currentIdx ? 'backward' : 'redo'
+  const graph = STAGES
+  const affected = []
+  if (direction === 'forward') {
+    for (let i = currentIdx + 1; i < targetIdx; i++) {
+      if (effectiveInScope(parsed, graph[i].id)) affected.push(graph[i].id)
+    }
+  } else if (direction === 'backward') {
+    for (let i = targetIdx; i < graph.length; i++) {
+      if (effectiveInScope(parsed, graph[i].id)) affected.push(graph[i].id)
+    }
+  }
+  const t = STAGES[targetIdx]
+  return {
+    valid: true,
+    target_slug: targetSlug,
+    target_phase: t.phase.toUpperCase(),
+    target_number: t.number,
+    current_slug: currentSlug,
+    direction,
+    affected_stages: affected,
+  }
+}
+
+function jumpExecute(text, parsed, targetSlug, direction) {
+  const resolved = jumpResolve(parsed, targetSlug)
+  if (!resolved.valid) throw new Error(resolved.error)
+  const targetIdx = stageOrder(targetSlug)
+  const targetStage = STAGES[targetIdx]
+  const currentSlug = parsed.fields['Current Stage'] || 'state-init'
+  const currentIdx = stageOrder(currentSlug)
+  const IN_FLIGHT = ['-', '?', 'R', ' ']
+  const RESETTABLE = ['x', '-', '?', 'R', 'S']
+  const events = []
+  const patch = { checkboxes: {} }
+
+  if (direction === 'forward') {
+    for (let i = currentIdx + 1; i < targetIdx; i++) {
+      const slug = STAGES[i].id
+      if (!effectiveInScope(parsed, slug)) continue
+      const mark = parsed.checkboxes[slug]
+      if (mark && IN_FLIGHT.includes(mark)) { patch.checkboxes[slug] = 'S'; events.push({ event: 'STAGE_SKIPPED', fields: { stage: slug, reason: 'jumped over (forward)' } }) }
+    }
+    if (currentSlug !== targetSlug) {
+      const mark = parsed.checkboxes[currentSlug]
+      if (mark && mark !== 'x' && mark !== 'S' && IN_FLIGHT.includes(mark)) { patch.checkboxes[currentSlug] = 'S'; events.push({ event: 'STAGE_SKIPPED', fields: { stage: currentSlug, reason: 'jumped away (forward)' } }) }
+    }
+  } else if (direction === 'backward') {
+    for (let i = targetIdx; i < STAGES.length; i++) {
+      const slug = STAGES[i].id
+      if (!effectiveInScope(parsed, slug)) continue
+      const mark = parsed.checkboxes[slug]
+      if (mark && RESETTABLE.includes(mark)) patch.checkboxes[slug] = ' '
+    }
+  } else {
+    patch.checkboxes[targetSlug] = ' '
+  }
+
+  patch.checkboxes[targetSlug] = '-'
+
+  // phase boundary
+  const currentStageForPhase = STAGES[currentIdx >= 0 ? currentIdx : 0]
+  const crosses = currentStageForPhase && currentStageForPhase.phase !== targetStage.phase
+  if (crosses && currentStageForPhase) {
+    const phaseIdx = (p) => PHASES.findIndex(x => x.id === p)
+    if (direction === 'forward') {
+      patch.phases = { [phaseLabel(currentStageForPhase.phase)]: 'Verified' }
+      events.push({ event: 'PHASE_COMPLETED', fields: { phase: currentStageForPhase.phase } })
+      events.push({ event: 'PHASE_VERIFIED', fields: { phase: currentStageForPhase.phase } })
+      for (let i = phaseIdx(currentStageForPhase.phase) + 1; i < phaseIdx(targetStage.phase); i++) {
+        patch.phases = Object.assign({}, patch.phases, { [phaseLabel(PHASES[i].id)]: 'Skipped' })
+      }
+      patch.phases = Object.assign({}, patch.phases, { [phaseLabel(targetStage.phase)]: 'Active' })
+      events.push({ event: 'PHASE_STARTED', fields: { phase: targetStage.phase } })
+    } else {
+      for (let i = phaseIdx(targetStage.phase) + 1; i < PHASES.length; i++) {
+        const p = PHASES[i]
+        const hasExecute = STAGES.some(s => s.phase === p.id && effectiveInScope(parsed, s.id))
+        if (hasExecute) patch.phases = Object.assign({}, patch.phases, { [phaseLabel(p.id)]: 'Pending' })
+      }
+      patch.phases = Object.assign({}, patch.phases, { [phaseLabel(targetStage.phase)]: 'Active' })
+    }
+  }
+
+  const next = nextInScope(parsed, targetSlug)
+  const completedCount = Object.values(parsed.checkboxes).filter(m => m === 'x').length
+  patch['Lifecycle Phase'] = targetStage.phase.toUpperCase()
+  patch['Current Stage'] = targetSlug
+  patch['Next Stage'] = next || 'none'
+  patch['Status'] = 'Running'
+  patch['In Progress'] = targetSlug
+  patch['Next Action'] = `Execute ${targetStage.id}`
+  patch['Completed'] = String(completedCount)
+  events.push({ event: 'STAGE_JUMPED', fields: { stage: targetSlug, direction, from: currentSlug } })
+  return { text: applyPatch(text, parsed, patch), events }
+}
+
+// ==== M3: doctor — state consistency diagnosis ====
+
+const VALID_MARKS = [' ', '-', '?', 'R', 'x', 'S']
+
+function doctorReport(text, parsed, opts = {}) {
+  const issues = []
+  const f = parsed.fields
+  const version = classifyStateVersion(text || '')
+  if (!version.ok && version.kind !== 'missing') issues.push(version.message)
+  for (const [slug, mark] of Object.entries(parsed.checkboxes)) {
+    if (!VALID_MARKS.includes(mark)) issues.push(`checkbox ${slug} has illegal mark [${mark}]`)
+    if (stageOrder(slug) < 0) issues.push(`checkbox ${slug} is not a known stage`)
+  }
+  const cur = f['Current Stage']
+  if (cur && parsed.checkboxes[cur] === undefined) issues.push(`Current Stage ${cur} is not in the stage graph`)
+  if (cur && parsed.checkboxes[cur] === 'x') issues.push(`Current Stage ${cur} is marked complete but still current`)
+  const scope = f['Scope']
+  if (scope && !SCOPES.includes(scope)) issues.push(`unknown scope ${scope}`)
+  if (f['Status'] === 'Completed') {
+    const unfinished = Object.entries(parsed.checkboxes).filter(([slug, m]) => effectiveInScope(parsed, slug) && (m === '-' || m === '?' || m === 'R' || m === ' '))
+    if (unfinished.length) issues.push(`workflow Completed but ${unfinished.length} in-scope stages unfinished: ${unfinished.map(([s]) => s).join(', ')}`)
+  }
+  for (const phase of ['ideation', 'inception', 'construction']) {
+    const missing = gateRequired(phase).filter(a => !(opts.artifacts && opts.artifacts[phase] && opts.artifacts[phase].includes(a)))
+    if (missing.length && parsed.phases[phaseLabel(phase)] === 'Verified') {
+      issues.push(`phase ${phase} marked Verified but gate artifacts missing: ${missing.join(', ')}`)
+    }
+  }
+  return { ok: issues.length === 0, issues, version: version.kind }
+}
+
+// ==== M3: usage — official usage-ledger.json (aidlc/.aidlc-sessions/) ====
+
+function usageLedgerPath() { return 'aidlc/.aidlc-sessions/usage-ledger.json' }
+
+function emptyUsageLedger() {
+  return { schemaVersion: 1, last_updated: new Date().toISOString(), totals: { in: 0, out: 0 }, byStage: {}, byModel: {} }
+}
+
+function foldUsageLedger(ledger, { tokensIn, tokensOut, model, stage }) {
+  const out = JSON.parse(JSON.stringify(ledger || emptyUsageLedger()))
+  out.last_updated = new Date().toISOString()
+  out.totals.in += tokensIn || 0
+  out.totals.out += tokensOut || 0
+  const st = stage || 'unknown'
+  out.byStage[st] = out.byStage[st] || { in: 0, out: 0, calls: 0 }
+  out.byStage[st].in += tokensIn || 0
+  out.byStage[st].out += tokensOut || 0
+  out.byStage[st].calls += 1
+  const md = model || 'unknown'
+  out.byModel[md] = out.byModel[md] || { in: 0, out: 0 }
+  out.byModel[md].in += tokensIn || 0
+  out.byModel[md].out += tokensOut || 0
+  return out
+}
+
+// ==== M3: swarm — deterministic convergence referee (subset) ====
+
+function swarmPrepare(units, { batch = 4, concurrency = 4 } = {}) {
+  if (!Array.isArray(units) || units.length === 0) return { valid: false, error: 'units must be a non-empty array' }
+  if (batch < 1) return { valid: false, error: 'batch must be >= 1' }
+  const batches = []
+  for (let i = 0; i < units.length; i += batch) batches.push(units.slice(i, i + batch))
+  return { valid: true, units, batch, concurrency, batches }
+}
+
+function swarmCheck(unit, { green, tampered = false }) {
+  const converged = !!green && !tampered
+  return { unit, converged, reason: converged ? 'green' : green ? 'tampered' : 'red' }
+}
+
+function swarmFinalize(claimed, checks, { requireReview = false, reviews = {} } = {}) {
+  const merged = []
+  const failed = []
+  const reasons = {}
+  for (const unit of claimed) {
+    const c = checks[unit]
+    if (c && c.converged && (!requireReview || reviews[unit])) { merged.push(unit); reasons[unit] = 're-verified' }
+    else {
+      failed.push(unit)
+      reasons[unit] = c && !c.converged ? c.reason : requireReview && !reviews[unit] ? 'unreviewed' : 'missing-check'
+    }
+  }
+  for (const unit of Object.keys(checks)) {
+    if (!claimed.includes(unit)) { failed.push(unit); reasons[unit] = 'declined' }
+  }
+  return { merged, failed, reasons }
+}
+
+// ==== M3: reviewer — request/complete + 2-round cap ====
+
+function reviewPath(record, stage) {
+  const s = STAGES.find(x => x.id === stage)
+  return `${record}/${s ? s.phase : ''}/${stage}-review.md`
+}
+
+function reviewTransition(text, parsed, { stage, action, verdict, notes, round = 1 }) {
+  const idx = stageOrder(stage)
+  if (idx < 0) throw new Error(`unknown stage ${stage}`)
+  if (action === 'request') {
+    return { events: [{ event: 'REVIEW_REQUESTED', fields: { stage } }], path: reviewPath('', stage) }
+  }
+  if (action === 'complete') {
+    if (round > 2) return { events: [{ event: 'REVIEW_FREEZE_BLOCKED', fields: { stage, round } }], blocked: true, message: `review round ${round} exceeds the 2-round cap` }
+    const events = [{ event: 'REVIEW_COMPLETED', fields: { stage, verdict: verdict || 'approved', round } }]
+    if (verdict === 'changes') events.push({ event: 'REVIEW_CLASS_CHANGED', fields: { stage, class: notes && notes.toLowerCase().includes('major') ? 'major' : 'minor' } })
+    return { events, path: reviewPath('', stage), approved: verdict !== 'changes' }
+  }
+  throw new Error(`unknown review action ${action} (request|complete)`)
+}
+
+// ==== M3: worktree — command builder ====
+
+function worktreeCmd(action, opts = {}) {
+  const repo = opts.repo || '.'
+  const branch = opts.branch || `bolt/${opts.name || 'work'}`
+  const path = opts.path || `.worktrees/${opts.name || 'work'}`
+  switch (action) {
+    case 'list': return `git -C ${repo} worktree list`
+    case 'status': return `git -C ${repo} status --porcelain`
+    case 'create': return `git -C ${repo} worktree add ${path} -b ${branch}`
+    case 'merge': return `git -C ${repo} merge --no-ff ${branch} && git -C ${repo} worktree remove ${path}`
+    case 'discard': return `git -C ${repo} worktree remove --force ${path} && git -C ${repo} branch -D ${branch}`
+    default: throw new Error(`unknown worktree action ${action}`)
+  }
+}
+
+function worktreeEvent(action) {
+  if (action === 'create') return 'WORKTREE_CREATED'
+  if (action === 'merge') return 'WORKTREE_MERGED'
+  if (action === 'discard') return 'WORKTREE_DISCARDED'
+  return null
+}
+// ==== stateEngine end ====
 
     const stageOf = (slug) => { const s = STAGES.find(x => x.id === slug); return s ? s.phase : '' }
 
@@ -939,6 +1238,210 @@ function reportTransition(text, parsed, { stage, result, reason }) {
         return `AUDIT_APPENDED: ${args.event}`
       }))
 
+    // ── M3 tools: park/resume, jump, doctor/version, usage, swarm, review, worktree ──
+
+    harness.registerTool(ctx, tool('aidlc_park',
+      'Park the running workflow: insert runtime-only Parked + Parked At Stage fields (no stage advance) and emit WORKFLOW_PARKED. Resume with aidlc_resume.',
+      { reason: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        const out = parkPatch(st.text, st.parsed, args.reason || '')
+        for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
+        await writeState(cwd, out.text)
+        return `PARKED at ${st.parsed.fields['Current Stage']} (${args.reason || 'no reason'})`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_resume',
+      'Unpark a parked workflow: remove Parked / Parked At Stage fields and emit WORKFLOW_UNPARKED. The router then continues normally.',
+      { cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        const out = unparkPatch(st.text, st.parsed)
+        for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
+        await writeState(cwd, out.text)
+        return out.events.length ? `UNPARKED at ${st.parsed.fields['Current Stage']}` : 'not parked — nothing to resume'
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_jump',
+      'Jump the workflow: resolve (read-only: direction forward/backward/redo + affected stages) or execute (write: skip/reset checkboxes, STAGE_JUMPED + phase events).',
+      { action: { type: 'string', required: true }, target: { type: 'string', required: true }, direction: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        if (args.action === 'resolve') return JSON.stringify(jumpResolve(st.parsed, args.target))
+        if (args.action === 'execute') {
+          const dir = args.direction || jumpResolve(st.parsed, args.target).direction
+          const out = jumpExecute(st.text, st.parsed, args.target, dir)
+          for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
+          await writeState(cwd, out.text)
+          return `JUMPED ${dir} to ${args.target}; events: ${out.events.map(e => e.event).join(', ')}`
+        }
+        return `unknown action ${args.action} (resolve|execute)`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_doctor',
+      'State consistency diagnosis: state version guard, checkbox legality, current-stage sanity, scope validity, gate-artifact completeness vs Verified phases. Read-only.',
+      { cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        const rec = await recordPath(st.parsed, '')
+        const artifacts = {}
+        for (const phase of ['ideation', 'inception', 'construction']) {
+          try {
+            const dir = await fs.resolve(`${rec}/${phase}`, { cwd })
+            const entries = await fs.listDir(dir)
+            artifacts[phase] = entries.filter(e => e.type === 'file').map(e => e.name)
+          } catch (e) { artifacts[phase] = [] }
+        }
+        const r = doctorReport(st.text, st.parsed, { artifacts })
+        return r.ok
+          ? `DOCTOR_OK: state consistent (version=${r.version})`
+          : `DOCTOR_ISSUES (${r.issues.length}):\n- ${r.issues.join('\n- ')}`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_version',
+      'Report the engine version contract: state schema version, stage count, event taxonomy size, tool surface.',
+      { cwd: { type: 'string' } },
+      async () => `AIDLC DSH integration — state schema v${STATE_VERSION}, ${STAGES.length} stages / 5 phases, ${EVENTS.length} audit events, 23 tools. Engine inlined from scripts/aidlc-state.mjs.`))
+
+    harness.registerTool(ctx, tool('aidlc_usage',
+      'Fold a session usage entry into the official usage ledger (aidlc/.aidlc-sessions/usage-ledger.json, schemaVersion 1: totals + byStage + byModel). No audit event — the ledger is the record.',
+      { stage: { type: 'string' }, tokensIn: { type: 'number' }, tokensOut: { type: 'number' }, model: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        let tokensIn = args.tokensIn || 0, tokensOut = args.tokensOut || 0, model = args.model || 'unknown'
+        try {
+          const tokenMeter = ctx.get('tokenMeter')
+          const agents = ctx.get('agents')
+          const init = agents && agents.currentInitiator ? agents.currentInitiator() : null
+          const session = init && init.session ? init.session : null
+          if (tokenMeter && session && !args.tokensIn && !args.tokensOut) {
+            const m = tokenMeter.measure(session)
+            tokensIn = (m && m.tokensIn) || 0
+            tokensOut = (m && m.tokensOut) || 0
+            model = (m && m.model) || model
+          }
+        } catch (e) { /* meter best-effort */ }
+        const file = usageLedgerPath()
+        const target = await fs.resolve(file, { cwd })
+        const info = await fs.stat(target)
+        let ledger = null
+        if (info) { try { ledger = JSON.parse(await fs.readText(target)) } catch (e) { ledger = null } }
+        const out = foldUsageLedger(ledger, { tokensIn, tokensOut, model, stage: args.stage || '' })
+        await fs.writeText(target, JSON.stringify(out, null, 2) + '\n')
+        return `USAGE_FOLDED: ${file} (in=${out.totals.in} out=${out.totals.out})`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_swarm',
+      'Swarm convergence referee (deterministic): prepare (plan batches + SWARM_STARTED), check (single-unit verdict), finalize (re-verify claimed units + merge + SWARM_* trail).',
+      { action: { type: 'string', required: true }, units: { type: 'string' }, batch: { type: 'number' }, claimed: { type: 'string' }, results: { type: 'string' }, requireReview: { type: 'boolean' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        if (args.action === 'prepare') {
+          const units = (args.units || '').split(',').map(s => s.trim()).filter(Boolean)
+          const plan = swarmPrepare(units, { batch: args.batch || 4 })
+          if (!plan.valid) return `SWARM_REJECTED: ${plan.error}`
+          await appendAudit(cwd, 'SWARM_STARTED', { units: units.join(','), batch: plan.batch })
+          return `SWARM_PREPARED: ${plan.batches.length} batches (${units.length} units, batch=${plan.batch})`
+        }
+        if (args.action === 'check') {
+          if (!args.units || !args.results) return 'check requires units + results (JSON {unit: {green, tampered}} or csv unit=green,tampered)'
+          const checks = {}
+          try {
+            const parsed = JSON.parse(args.results)
+            for (const [u, v] of Object.entries(parsed)) checks[u] = swarmCheck(u, v)
+          } catch (e) {
+            for (const pair of args.results.split(';')) {
+              const [u, r] = pair.split('=')
+              if (u && r) checks[u.trim()] = swarmCheck(u.trim(), { green: r.trim() === 'green', tampered: r.trim() === 'tampered' })
+            }
+          }
+          return JSON.stringify(checks)
+        }
+        if (args.action === 'finalize') {
+          const claimed = (args.claimed || '').split(',').map(s => s.trim()).filter(Boolean)
+          const checks = {}
+          try {
+            const parsed = JSON.parse(args.results || '{}')
+            for (const [u, v] of Object.entries(parsed)) checks[u] = swarmCheck(u, v)
+          } catch (e) { /* empty */ }
+          const reviews = {}
+          const verdict = swarmFinalize(claimed, checks, { requireReview: args.requireReview, reviews })
+          for (const u of verdict.merged) await appendAudit(cwd, 'SWARM_UNIT_CONVERGED', { unit: u })
+          for (const u of verdict.failed) await appendAudit(cwd, 'SWARM_UNIT_FAILED', { unit: u, reason: verdict.reasons[u] })
+          await appendAudit(cwd, 'SWARM_COMPLETED', { merged: verdict.merged.join(','), failed: verdict.failed.join(',') })
+          return `SWARM_FINALIZED: merged=[${verdict.merged.join(',')}] failed=[${verdict.failed.join(',')}] reasons=${JSON.stringify(verdict.reasons)}`
+        }
+        return `unknown action ${args.action} (prepare|check|finalize)`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_review',
+      'Reviewer mechanism: request (REVIEW_REQUESTED) or complete (REVIEW_COMPLETED, verdict approved|changes, 2-round cap → REVIEW_FREEZE_BLOCKED) with receipt written to <record>/<phase>/<stage>-review.md.',
+      { action: { type: 'string', required: true }, stage: { type: 'string', required: true }, verdict: { type: 'string' }, notes: { type: 'string' }, round: { type: 'number' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        const out = reviewTransition(st.text, st.parsed, { stage: args.stage, action: args.action, verdict: args.verdict, notes: args.notes, round: args.round || 1 })
+        if (out.blocked) {
+          await appendAudit(cwd, 'REVIEW_FREEZE_BLOCKED', { stage: args.stage, round: args.round })
+          return `BLOCKED: ${out.message}`
+        }
+        const rec = await recordPath(st.parsed, '')
+        const file = reviewPath(rec, args.stage)
+        if (args.action === 'request') {
+          const target = await fs.resolve(file, { cwd })
+          await fs.writeText(target, `# Review request — ${args.stage}\n\nRequested: ${new Date().toISOString()}\n`)
+        } else {
+          const target = await fs.resolve(file, { cwd })
+          const info = await fs.stat(target)
+          const prev = info ? (await fs.readText(target)).replace(/\n?$/, '\n') : ''
+          await fs.writeText(target, `${prev}## Round ${args.round}: ${args.verdict}\n\n${args.notes || ''}\n`)
+        }
+        for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
+        return `REVIEW_${args.action.toUpperCase()}: ${file} ${args.action === 'complete' ? `(${args.verdict} round ${args.round})` : ''}`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_worktree',
+      'Worktree primitive: list/status execute read-only git via shell; create/merge/discard return the exact git command for the sandbox (audit WORKTREE_* on success).',
+      { action: { type: 'string', required: true }, name: { type: 'string' }, repo: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        const cmd = worktreeCmd(args.action, { name: args.name, repo: args.repo || '.' })
+        const ev = worktreeEvent(args.action)
+        let out = `COMMAND: ${cmd}`
+        if (args.action === 'list' || args.action === 'status') {
+          try {
+            const shell = ctx.get('shell')
+            if (shell) {
+              const spec = shell.resolve({ command: cmd, workdir: cwd })
+              const res = await shell.run(spec)
+              const so = res.stdout && res.stdout.text !== undefined ? res.stdout.text : String(res.stdout || '')
+              const se = res.stderr && res.stderr.text !== undefined ? res.stderr.text : String(res.stderr || '')
+              out = `OUTPUT: ${so || se || '(empty)'}${res.exitCode ? `\nEXIT: ${res.exitCode}` : ''}`
+            }
+          } catch (e) { out += `\n(shell unavailable: ${String((e && e.message) || e)})` }
+        }
+        if (ev) {
+          await appendAudit(cwd, ev, { action: args.action, name: args.name || '' })
+          out += `\nAUDIT: ${ev}`
+        }
+        return out
+      }))
+
     // ── slash commands (human UI) ─────────────────────────────────────────────
 
     const commands = ctx.get('commands')
@@ -970,12 +1473,26 @@ function reportTransition(text, parsed, { stage, result, reason }) {
         })
       }
 
-      register('aidlc', 'AIDLC workflow control: report, status, next, gate, intent.', 'report | status [stage] | next <stage> | gate <phase> | intent <space> <label> [scope]', async (cwd, raw) => {
+      register('aidlc', 'AIDLC workflow control: report, status, route, commit, next, gate, intent, park, resume, jump, doctor, version, usage, review, swarm, worktree, scope.', 'report | status [stage] | route | commit <stage> <result> [reason] | next <stage> | gate <phase> | scope <text> | intent <space> <label> [scope] | park [reason] | resume | jump <resolve|execute> <stage> [direction] | doctor | version | usage [stage] | review <request|complete> <stage> [verdict] [round] | swarm <prepare|check|finalize> ... | worktree <list|status|create|merge|discard> [name]', async (cwd, raw) => {
         const args = raw.trim().split(/\s+/).filter(Boolean)
         const sub = (args[0] || 'report').toLowerCase()
-        const usage = 'usage: /aidlc report | status [stage] | next <stage> | gate <phase> | intent <space> <label> [scope]'
+        const usage = 'usage: /aidlc report | status [stage] | route | commit <stage> <result> [reason] | next <stage> | gate <phase> | scope <text> | intent <space> <label> [scope] | park [reason] | resume | jump <resolve|execute> <stage> [direction] | doctor | version | usage [stage] | review <request|complete> <stage> [verdict] [round] | swarm <prepare|check|finalize> ... | worktree <list|status|create|merge|discard> [name]'
         if (sub === 'report') return reportText(cwd)
         if (sub === 'status') return stageStatusText(cwd, args[1])
+        if (sub === 'route') {
+          const st = await readState(cwd)
+          if (!st) return 'NO_STATE: run /aidlc intent first.'
+          return JSON.stringify(routeDirective(st.parsed))
+        }
+        if (sub === 'commit') {
+          if (!args[1] || !args[2]) return `missing stage/result. ${usage}`
+          const st = await readState(cwd)
+          if (!st) return 'NO_STATE: run /aidlc intent first.'
+          const out = reportTransition(st.text, st.parsed, { stage: args[1], result: args[2], reason: args.slice(3).join(' ') })
+          for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
+          await writeState(cwd, out.text)
+          return `COMMITTED: ${args[1]} via ${args[2]}; events: ${out.events.map(e => e.event).join(', ')}`
+        }
         if (sub === 'next') {
           if (!args[1]) return `missing stage. ${usage}`
           return nextText(cwd, args[1])
@@ -984,9 +1501,93 @@ function reportTransition(text, parsed, { stage, result, reason }) {
           if (!args[1]) return `missing phase. ${usage}`
           return gateCheckText(cwd, args[1])
         }
+        if (sub === 'scope') {
+          if (!args[1]) return `missing text. ${usage}`
+          const scope = detectScope(args.slice(1).join(' '))
+          return `${scope}: ${stagesForScope(scope).length} stages execute`
+        }
         if (sub === 'intent') {
           if (!args[1] || !args[2]) return `missing space/label. ${usage}`
           return intentCreateText(cwd, args[1], args[2], 'Project', args[3], 'created via /aidlc intent')
+        }
+        if (sub === 'park') {
+          const st = await readState(cwd)
+          if (!st) return 'NO_STATE: run /aidlc intent first.'
+          const out = parkPatch(st.text, st.parsed, args.slice(1).join(' '))
+          for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
+          await writeState(cwd, out.text)
+          return `PARKED at ${st.parsed.fields['Current Stage']}`
+        }
+        if (sub === 'resume') {
+          const st = await readState(cwd)
+          if (!st) return 'NO_STATE: run /aidlc intent first.'
+          const out = unparkPatch(st.text, st.parsed)
+          for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
+          await writeState(cwd, out.text)
+          return out.events.length ? 'UNPARKED' : 'not parked'
+        }
+        if (sub === 'jump') {
+          if (!args[1] || !args[2]) return `missing action/stage. ${usage}`
+          const st = await readState(cwd)
+          if (!st) return 'NO_STATE: run /aidlc intent first.'
+          if (args[1] === 'resolve') return JSON.stringify(jumpResolve(st.parsed, args[2]))
+          if (args[1] === 'execute') {
+            const dir = args[3] || jumpResolve(st.parsed, args[2]).direction
+            const out = jumpExecute(st.text, st.parsed, args[2], dir)
+            for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
+            await writeState(cwd, out.text)
+            return `JUMPED ${dir} to ${args[2]}`
+          }
+          return `unknown jump action ${args[1]}`
+        }
+        if (sub === 'doctor') {
+          const st = await readState(cwd)
+          if (!st) return 'NO_STATE: run /aidlc intent first.'
+          const r = doctorReport(st.text, st.parsed, { artifacts: {} })
+          return r.ok ? `DOCTOR_OK (version=${r.version})` : `DOCTOR_ISSUES:\n- ${r.issues.join('\n- ')}`
+        }
+        if (sub === 'version') return `AIDLC DSH — state schema v${STATE_VERSION}, ${STAGES.length} stages, ${EVENTS.length} events`
+        if (sub === 'usage') {
+          const st = await readState(cwd)
+          if (!st) return 'NO_STATE: run /aidlc intent first.'
+          const file = usageLedgerPath()
+          const target = await fs.resolve(file, { cwd })
+          const info = await fs.stat(target)
+          let ledger = null
+          if (info) { try { ledger = JSON.parse(await fs.readText(target)) } catch (e) { ledger = null } }
+          const out = foldUsageLedger(ledger, { tokensIn: 0, tokensOut: 0, model: 'unknown', stage: args[1] || '' })
+          await fs.writeText(target, JSON.stringify(out, null, 2) + '\n')
+          return `USAGE_FOLDED: ${file} (in=${out.totals.in} out=${out.totals.out})`
+        }
+        if (sub === 'review') {
+          if (!args[1] || !args[2]) return `missing action/stage. ${usage}`
+          const st = await readState(cwd)
+          if (!st) return 'NO_STATE: run /aidlc intent first.'
+          const out = reviewTransition(st.text, st.parsed, { stage: args[2], action: args[1], verdict: args[3] || 'approved', round: parseInt(args[4], 10) || 1 })
+          if (out.blocked) { await appendAudit(cwd, 'REVIEW_FREEZE_BLOCKED', { stage: args[2] }); return `BLOCKED: ${out.message}` }
+          for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
+          return `REVIEW_${args[1].toUpperCase()}: ${args[2]}`
+        }
+        if (sub === 'swarm') {
+          if (!args[1]) return `missing swarm action. ${usage}`
+          const st = await readState(cwd)
+          if (!st) return 'NO_STATE: run /aidlc intent first.'
+          if (args[1] === 'prepare') {
+            const units = (args[2] || '').split(',').filter(Boolean)
+            const plan = swarmPrepare(units, { batch: parseInt(args[3], 10) || 4 })
+            if (!plan.valid) return `SWARM_REJECTED: ${plan.error}`
+            await appendAudit(cwd, 'SWARM_STARTED', { units: units.join(',') })
+            return `SWARM_PREPARED: ${plan.batches.length} batches`
+          }
+          return `swarm action ${args[1]} requires structured input — use the aidlc_swarm tool`
+        }
+        if (sub === 'worktree') {
+          if (!args[1]) return `missing worktree action. ${usage}`
+          const cmd = worktreeCmd(args[1], { name: args[2] })
+          const ev = worktreeEvent(args[1])
+          let out = `COMMAND: ${cmd}`
+          if (ev) { await appendAudit(cwd, ev, { action: args[1] }); out += `\nAUDIT: ${ev}` }
+          return out
         }
         return `unknown subcommand "${sub}". ${usage}`
       })

@@ -436,6 +436,13 @@ export function routeDirective(parsed, opts = {}) {
   const status = parsed.fields['Status'] || 'Running'
   if (status === 'Completed') return { kind: 'complete', workflow: true }
   if (opts.parked) return { kind: 'parked', message: opts.parked }
+  // M3: parked workflow — stale-by-progress guard: only emit parked while
+  // Parked At Stage still equals Current Stage (official issue #367 semantics)
+  const parkedAt = (parsed.fields['Parked At Stage'] || '').trim()
+  const currentSlugNow = parsed.fields['Current Stage'] || ''
+  if (parsed.fields['Parked'] && parkedAt.length > 0 && parkedAt === currentSlugNow) {
+    return { kind: 'parked', message: `Workflow parked at "${parkedAt}". Resume with /aidlc resume.` }
+  }
   const scope = parsed.fields['Scope'] || 'mvp'
   const execIds = stagesForScope(scope)
   let current = parsed.fields['Current Stage'] || null
@@ -557,5 +564,296 @@ export function reportTransition(text, parsed, { stage, result, reason }) {
     throw new Error(`unknown result ${result}`)
   }
   return { text: applyPatch(text, parsed, patch), events }
+}
+
+// ==== M3: classifyStateVersion — official version guard semantics ====
+
+export function classifyStateVersion(text) {
+  const m = String(text || '').match(/^- \*\*State Version\*\*: *(\S+)\s*$/m)
+  if (!m) return { kind: 'missing', version: null, ok: false, message: 'state file has no State Version field (pre-v8 format?)' }
+  const version = m[1]
+  if (version === STATE_VERSION) return { kind: 'v8', version, ok: true, message: `state version ${version} matches engine` }
+  const numeric = parseInt(version, 10)
+  if (!Number.isNaN(numeric) && numeric < parseInt(STATE_VERSION, 10)) {
+    return { kind: 'pre-v8', version, ok: false, message: `state version ${version} predates engine v${STATE_VERSION} — refuse to advance` }
+  }
+  return { kind: 'future', version, ok: false, message: `state version ${version} is newer than engine v${STATE_VERSION} — refuse to advance` }
+}
+
+// ==== M3: park / unpark — runtime-only fields in ## Runtime State ====
+
+function insertRuntimeField(text, name, value) {
+  const anchor = /^## Runtime State\s*$/m
+  if (!anchor.test(text)) throw new Error('state has no ## Runtime State section')
+  return text.replace(anchor, `## Runtime State\n- **${name}**: ${value}`)
+}
+
+function removeRuntimeField(text, name) {
+  const re = new RegExp(`^- \\*\\*${name}\\*\\*: .*$\\n?`, 'm')
+  return re.test(text) ? text.replace(re, '') : text
+}
+
+export function parkPatch(text, parsed, reason) {
+  if ((parsed.fields['Status'] || 'Running') === 'Completed') throw new Error('cannot park a completed workflow')
+  if (parsed.fields['Parked']) throw new Error('workflow already parked')
+  const ts = new Date().toISOString()
+  const stage = parsed.fields['Current Stage'] || 'state-init'
+  let out = insertRuntimeField(text, 'Parked', ts)
+  out = insertRuntimeField(out, 'Parked At Stage', stage)
+  return { text: out, events: [{ event: 'WORKFLOW_PARKED', fields: { stage, reason: reason || '', timestamp: ts } }] }
+}
+
+export function unparkPatch(text, parsed) {
+  const wasParked = !!parsed.fields['Parked']
+  let out = removeRuntimeField(text, 'Parked')
+  out = removeRuntimeField(out, 'Parked At Stage')
+  const events = wasParked ? [{ event: 'WORKFLOW_UNPARKED', fields: {} }] : []
+  return { text: out, events }
+}
+
+// ==== M3: jump — resolve (read-only) + execute (write) ====
+
+function effectiveInScope(parsed, slug) {
+  const scope = parsed.fields['Scope'] || 'mvp'
+  return stagesForScope(scope).includes(slug)
+}
+
+export function jumpResolve(parsed, targetSlug) {
+  const targetIdx = stageOrder(targetSlug)
+  if (targetIdx < 0) return { valid: false, error: `unknown stage ${targetSlug}` }
+  if (!effectiveInScope(parsed, targetSlug)) {
+    return { valid: false, error: `stage ${targetSlug} is skipped for scope ${parsed.fields['Scope'] || 'mvp'}` }
+  }
+  const currentSlug = parsed.fields['Current Stage'] || 'state-init'
+  const currentIdx = stageOrder(currentSlug)
+  const direction = targetIdx > currentIdx ? 'forward' : targetIdx < currentIdx ? 'backward' : 'redo'
+  const graph = STAGES
+  const affected = []
+  if (direction === 'forward') {
+    for (let i = currentIdx + 1; i < targetIdx; i++) {
+      if (effectiveInScope(parsed, graph[i].id)) affected.push(graph[i].id)
+    }
+  } else if (direction === 'backward') {
+    for (let i = targetIdx; i < graph.length; i++) {
+      if (effectiveInScope(parsed, graph[i].id)) affected.push(graph[i].id)
+    }
+  }
+  const t = STAGES[targetIdx]
+  return {
+    valid: true,
+    target_slug: targetSlug,
+    target_phase: t.phase.toUpperCase(),
+    target_number: t.number,
+    current_slug: currentSlug,
+    direction,
+    affected_stages: affected,
+  }
+}
+
+export function jumpExecute(text, parsed, targetSlug, direction) {
+  const resolved = jumpResolve(parsed, targetSlug)
+  if (!resolved.valid) throw new Error(resolved.error)
+  const targetIdx = stageOrder(targetSlug)
+  const targetStage = STAGES[targetIdx]
+  const currentSlug = parsed.fields['Current Stage'] || 'state-init'
+  const currentIdx = stageOrder(currentSlug)
+  const IN_FLIGHT = ['-', '?', 'R', ' ']
+  const RESETTABLE = ['x', '-', '?', 'R', 'S']
+  const events = []
+  const patch = { checkboxes: {} }
+
+  if (direction === 'forward') {
+    for (let i = currentIdx + 1; i < targetIdx; i++) {
+      const slug = STAGES[i].id
+      if (!effectiveInScope(parsed, slug)) continue
+      const mark = parsed.checkboxes[slug]
+      if (mark && IN_FLIGHT.includes(mark)) { patch.checkboxes[slug] = 'S'; events.push({ event: 'STAGE_SKIPPED', fields: { stage: slug, reason: 'jumped over (forward)' } }) }
+    }
+    if (currentSlug !== targetSlug) {
+      const mark = parsed.checkboxes[currentSlug]
+      if (mark && mark !== 'x' && mark !== 'S' && IN_FLIGHT.includes(mark)) { patch.checkboxes[currentSlug] = 'S'; events.push({ event: 'STAGE_SKIPPED', fields: { stage: currentSlug, reason: 'jumped away (forward)' } }) }
+    }
+  } else if (direction === 'backward') {
+    for (let i = targetIdx; i < STAGES.length; i++) {
+      const slug = STAGES[i].id
+      if (!effectiveInScope(parsed, slug)) continue
+      const mark = parsed.checkboxes[slug]
+      if (mark && RESETTABLE.includes(mark)) patch.checkboxes[slug] = ' '
+    }
+  } else {
+    patch.checkboxes[targetSlug] = ' '
+  }
+
+  patch.checkboxes[targetSlug] = '-'
+
+  // phase boundary
+  const currentStageForPhase = STAGES[currentIdx >= 0 ? currentIdx : 0]
+  const crosses = currentStageForPhase && currentStageForPhase.phase !== targetStage.phase
+  if (crosses && currentStageForPhase) {
+    const phaseIdx = (p) => PHASES.findIndex(x => x.id === p)
+    if (direction === 'forward') {
+      patch.phases = { [phaseLabel(currentStageForPhase.phase)]: 'Verified' }
+      events.push({ event: 'PHASE_COMPLETED', fields: { phase: currentStageForPhase.phase } })
+      events.push({ event: 'PHASE_VERIFIED', fields: { phase: currentStageForPhase.phase } })
+      for (let i = phaseIdx(currentStageForPhase.phase) + 1; i < phaseIdx(targetStage.phase); i++) {
+        patch.phases = Object.assign({}, patch.phases, { [phaseLabel(PHASES[i].id)]: 'Skipped' })
+      }
+      patch.phases = Object.assign({}, patch.phases, { [phaseLabel(targetStage.phase)]: 'Active' })
+      events.push({ event: 'PHASE_STARTED', fields: { phase: targetStage.phase } })
+    } else {
+      for (let i = phaseIdx(targetStage.phase) + 1; i < PHASES.length; i++) {
+        const p = PHASES[i]
+        const hasExecute = STAGES.some(s => s.phase === p.id && effectiveInScope(parsed, s.id))
+        if (hasExecute) patch.phases = Object.assign({}, patch.phases, { [phaseLabel(p.id)]: 'Pending' })
+      }
+      patch.phases = Object.assign({}, patch.phases, { [phaseLabel(targetStage.phase)]: 'Active' })
+    }
+  }
+
+  const next = nextInScope(parsed, targetSlug)
+  const completedCount = Object.values(parsed.checkboxes).filter(m => m === 'x').length
+  patch['Lifecycle Phase'] = targetStage.phase.toUpperCase()
+  patch['Current Stage'] = targetSlug
+  patch['Next Stage'] = next || 'none'
+  patch['Status'] = 'Running'
+  patch['In Progress'] = targetSlug
+  patch['Next Action'] = `Execute ${targetStage.id}`
+  patch['Completed'] = String(completedCount)
+  events.push({ event: 'STAGE_JUMPED', fields: { stage: targetSlug, direction, from: currentSlug } })
+  return { text: applyPatch(text, parsed, patch), events }
+}
+
+// ==== M3: doctor — state consistency diagnosis ====
+
+const VALID_MARKS = [' ', '-', '?', 'R', 'x', 'S']
+
+export function doctorReport(text, parsed, opts = {}) {
+  const issues = []
+  const f = parsed.fields
+  const version = classifyStateVersion(text || '')
+  if (!version.ok && version.kind !== 'missing') issues.push(version.message)
+  for (const [slug, mark] of Object.entries(parsed.checkboxes)) {
+    if (!VALID_MARKS.includes(mark)) issues.push(`checkbox ${slug} has illegal mark [${mark}]`)
+    if (stageOrder(slug) < 0) issues.push(`checkbox ${slug} is not a known stage`)
+  }
+  const cur = f['Current Stage']
+  if (cur && parsed.checkboxes[cur] === undefined) issues.push(`Current Stage ${cur} is not in the stage graph`)
+  if (cur && parsed.checkboxes[cur] === 'x') issues.push(`Current Stage ${cur} is marked complete but still current`)
+  const scope = f['Scope']
+  if (scope && !SCOPES.includes(scope)) issues.push(`unknown scope ${scope}`)
+  if (f['Status'] === 'Completed') {
+    const unfinished = Object.entries(parsed.checkboxes).filter(([slug, m]) => effectiveInScope(parsed, slug) && (m === '-' || m === '?' || m === 'R' || m === ' '))
+    if (unfinished.length) issues.push(`workflow Completed but ${unfinished.length} in-scope stages unfinished: ${unfinished.map(([s]) => s).join(', ')}`)
+  }
+  for (const phase of ['ideation', 'inception', 'construction']) {
+    const missing = gateRequired(phase).filter(a => !(opts.artifacts && opts.artifacts[phase] && opts.artifacts[phase].includes(a)))
+    if (missing.length && parsed.phases[phaseLabel(phase)] === 'Verified') {
+      issues.push(`phase ${phase} marked Verified but gate artifacts missing: ${missing.join(', ')}`)
+    }
+  }
+  return { ok: issues.length === 0, issues, version: version.kind }
+}
+
+// ==== M3: usage — official usage-ledger.json (aidlc/.aidlc-sessions/) ====
+
+export function usageLedgerPath() { return 'aidlc/.aidlc-sessions/usage-ledger.json' }
+
+export function emptyUsageLedger() {
+  return { schemaVersion: 1, last_updated: new Date().toISOString(), totals: { in: 0, out: 0 }, byStage: {}, byModel: {} }
+}
+
+export function foldUsageLedger(ledger, { tokensIn, tokensOut, model, stage }) {
+  const out = JSON.parse(JSON.stringify(ledger || emptyUsageLedger()))
+  out.last_updated = new Date().toISOString()
+  out.totals.in += tokensIn || 0
+  out.totals.out += tokensOut || 0
+  const st = stage || 'unknown'
+  out.byStage[st] = out.byStage[st] || { in: 0, out: 0, calls: 0 }
+  out.byStage[st].in += tokensIn || 0
+  out.byStage[st].out += tokensOut || 0
+  out.byStage[st].calls += 1
+  const md = model || 'unknown'
+  out.byModel[md] = out.byModel[md] || { in: 0, out: 0 }
+  out.byModel[md].in += tokensIn || 0
+  out.byModel[md].out += tokensOut || 0
+  return out
+}
+
+// ==== M3: swarm — deterministic convergence referee (subset) ====
+
+export function swarmPrepare(units, { batch = 4, concurrency = 4 } = {}) {
+  if (!Array.isArray(units) || units.length === 0) return { valid: false, error: 'units must be a non-empty array' }
+  if (batch < 1) return { valid: false, error: 'batch must be >= 1' }
+  const batches = []
+  for (let i = 0; i < units.length; i += batch) batches.push(units.slice(i, i + batch))
+  return { valid: true, units, batch, concurrency, batches }
+}
+
+export function swarmCheck(unit, { green, tampered = false }) {
+  const converged = !!green && !tampered
+  return { unit, converged, reason: converged ? 'green' : green ? 'tampered' : 'red' }
+}
+
+export function swarmFinalize(claimed, checks, { requireReview = false, reviews = {} } = {}) {
+  const merged = []
+  const failed = []
+  const reasons = {}
+  for (const unit of claimed) {
+    const c = checks[unit]
+    if (c && c.converged && (!requireReview || reviews[unit])) { merged.push(unit); reasons[unit] = 're-verified' }
+    else {
+      failed.push(unit)
+      reasons[unit] = c && !c.converged ? c.reason : requireReview && !reviews[unit] ? 'unreviewed' : 'missing-check'
+    }
+  }
+  for (const unit of Object.keys(checks)) {
+    if (!claimed.includes(unit)) { failed.push(unit); reasons[unit] = 'declined' }
+  }
+  return { merged, failed, reasons }
+}
+
+// ==== M3: reviewer — request/complete + 2-round cap ====
+
+export function reviewPath(record, stage) {
+  const s = STAGES.find(x => x.id === stage)
+  return `${record}/${s ? s.phase : ''}/${stage}-review.md`
+}
+
+export function reviewTransition(text, parsed, { stage, action, verdict, notes, round = 1 }) {
+  const idx = stageOrder(stage)
+  if (idx < 0) throw new Error(`unknown stage ${stage}`)
+  if (action === 'request') {
+    return { events: [{ event: 'REVIEW_REQUESTED', fields: { stage } }], path: reviewPath('', stage) }
+  }
+  if (action === 'complete') {
+    if (round > 2) return { events: [{ event: 'REVIEW_FREEZE_BLOCKED', fields: { stage, round } }], blocked: true, message: `review round ${round} exceeds the 2-round cap` }
+    const events = [{ event: 'REVIEW_COMPLETED', fields: { stage, verdict: verdict || 'approved', round } }]
+    if (verdict === 'changes') events.push({ event: 'REVIEW_CLASS_CHANGED', fields: { stage, class: notes && notes.toLowerCase().includes('major') ? 'major' : 'minor' } })
+    return { events, path: reviewPath('', stage), approved: verdict !== 'changes' }
+  }
+  throw new Error(`unknown review action ${action} (request|complete)`)
+}
+
+// ==== M3: worktree — command builder ====
+
+export function worktreeCmd(action, opts = {}) {
+  const repo = opts.repo || '.'
+  const branch = opts.branch || `bolt/${opts.name || 'work'}`
+  const path = opts.path || `.worktrees/${opts.name || 'work'}`
+  switch (action) {
+    case 'list': return `git -C ${repo} worktree list`
+    case 'status': return `git -C ${repo} status --porcelain`
+    case 'create': return `git -C ${repo} worktree add ${path} -b ${branch}`
+    case 'merge': return `git -C ${repo} merge --no-ff ${branch} && git -C ${repo} worktree remove ${path}`
+    case 'discard': return `git -C ${repo} worktree remove --force ${path} && git -C ${repo} branch -D ${branch}`
+    default: throw new Error(`unknown worktree action ${action}`)
+  }
+}
+
+export function worktreeEvent(action) {
+  if (action === 'create') return 'WORKTREE_CREATED'
+  if (action === 'merge') return 'WORKTREE_MERGED'
+  if (action === 'discard') return 'WORKTREE_DISCARDED'
+  return null
 }
 // ==== stateEngine end ====
