@@ -410,32 +410,34 @@ function auditEntry(text) {
 
     // ── Package-private RPC (client panel) ────────────────────────────────────
 
-    harness.handle('get-state', async () => {
-      const st = await readState('.')
+    harness.handle('get-state', async (args) => {
+      const st = await readState((args && args.cwd) || '.')
       if (!st) return null
       return { fields: st.parsed.fields, phases: st.parsed.phases, checkboxes: st.parsed.checkboxes }
     })
-    harness.handle('get-artifacts', async () => {
-      const st = await readState('.')
+    harness.handle('get-artifacts', async (args) => {
+      const cwd = (args && args.cwd) || '.'
+      const st = await readState(cwd)
       if (!st) return null
       const rec = await recordPath(st.parsed, '')
       const phases = ['ideation', 'inception', 'construction']
       const out = {}
       for (const phase of phases) {
         try {
-          const dir = await fs.resolve(`${rec}/${phase}`, { cwd: '.' })
+          const dir = await fs.resolve(`${rec}/${phase}`, { cwd })
           const entries = await fs.listDir(dir)
           out[phase] = entries.filter(e => e.type === 'file').map(e => e.name)
         } catch (e) { out[phase] = [] }
       }
       return out
     })
-    harness.handle('get-audit-tail', async () => {
+    harness.handle('get-audit-tail', async (args) => {
+      const cwd = (args && args.cwd) || '.'
       const d = new Date()
       const pad = n => String(n).padStart(2, '0')
       const shard = `audit/${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.md`
       try {
-        const target = await fs.resolve(shard, { cwd: '.' })
+        const target = await fs.resolve(shard, { cwd })
         const text = await fs.readText(target)
         return text.split('\n').filter(Boolean).slice(-20)
       } catch (e) { return [] }

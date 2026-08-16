@@ -7,11 +7,20 @@ return {
     const store = { open: false, state: null, listeners: new Set() }
     const emit = () => { for (const l of store.listeners) l() }
     const subscribe = (fn) => { store.listeners.add(fn); return () => store.listeners.delete(fn) }
-    const refresh = async () => {
+    const refresh = async (cwd) => {
       try {
-        const s = await host.call('get-state', {})
+        const s = await host.call('get-state', { cwd })
         if (s) { store.state = s; emit() }
       } catch (e) { /* panel keeps last state */ }
+    }
+    // Session workspace root from the standard useSessions selector (render-time only).
+    const sessionCwd = (props) => {
+      const useSessions = props && props.useSessions
+      if (!useSessions) return undefined
+      return useSessions((s) => {
+        const cur = s && s.current
+        return cur && s.byId && s.byId[cur] ? s.byId[cur].cwd : undefined
+      })
     }
 
     const phaseMeta = [
@@ -27,9 +36,15 @@ return {
       return phaseMeta.findIndex(p => p.key.toLowerCase() === lp)
     }
 
-    function ProgressBar() {
+    function ProgressBar(props) {
       const [, force] = React.useState(0)
       React.useEffect(() => subscribe(() => force(x => x + 1)), [])
+      const cwd = sessionCwd(props)
+      React.useEffect(() => {
+        refresh(cwd)
+        const disp = ctx.interval(() => refresh(cwd), 5000)
+        return () => disp()
+      }, [cwd])
       const st = store.state
       if (!st) return React.createElement('div', null, 'AIDLC: no workflow')
       const total = Object.keys(st.checkboxes).length
@@ -46,14 +61,15 @@ return {
         React.createElement('div', { style: bar }, React.createElement('div', { style: fill })))
     }
 
-    function Panel() {
+    function Panel(props) {
       const [, force] = React.useState(0)
       React.useEffect(() => subscribe(() => force(x => x + 1)), [])
+      const cwd = sessionCwd(props)
       React.useEffect(() => {
-        refresh()
-        const disp = ctx.interval(refresh, 5000)
+        refresh(cwd)
+        const disp = ctx.interval(() => refresh(cwd), 5000)
         return () => disp()
-      }, [])
+      }, [cwd])
       const pos = React.useState({ x: 24, y: 80 })[0]
       const drag = React.useState({ x: 0, y: 0 })[0]
       if (!store.open) return null
@@ -81,7 +97,7 @@ return {
         rows.push(React.createElement('div', { key: 'progress', style: { marginTop: 8 } }, React.createElement(ProgressBar, null)))
         rows.push(React.createElement('div', { key: 'cur', style: { marginTop: 8 } },
           `Current: ${st.fields['Current Stage']} | Next: ${st.fields['Next Stage']} | Autonomy: ${st.fields['Construction Autonomy Mode']}`))
-        rows.push(React.createElement('button', { key: 'refresh', onClick: refresh, style: { marginTop: 8, padding: '4px 10px' } }, 'Refresh'))
+        rows.push(React.createElement('button', { key: 'refresh', onClick: () => refresh(cwd), style: { marginTop: 8, padding: '4px 10px' } }, 'Refresh'))
       } else {
         rows.push(React.createElement('div', { key: 'empty' }, 'No AIDLC state yet — run aidlc_intent_create.'))
       }
@@ -114,10 +130,10 @@ return {
 
     slots.inject('shell.overlay', () => slots.register(
       { name: 'shell.overlay', id: 'aidlc-panel' },
-      () => React.createElement(Panel, null)))
+      (props) => React.createElement(Panel, props)))
 
     slots.inject('conversation.composer.dock', () => slots.register(
       { name: 'conversation.composer.dock', id: 'aidlc-progress', order: 20 },
-      () => React.createElement(ProgressBar, null)))
+      (props) => React.createElement(ProgressBar, props)))
   },
 }
