@@ -79,6 +79,14 @@
 34. **5 层规则束**：✅ M7 落地（M7d）——`aidlc_route` 规则读取扩展为 org → team → project → phase → stage 五层（strict-additive），与官方 steering 层序一致。
 35. **statusline 深化**：✅ M7 落地（M7e）——client 面板新增门禁徽标（下一门禁阶段 + 缺失产物提示）与 usage 段（ledger totals），RPC get-state 附加 gate/usage 字段。
 36. **worktree verify**：✅ M7 落地（M7f）——`aidlc_worktree verify <WORKTREE_*> [name]` 回查审计最近匹配事件（默认 60s 新鲜度），输出 verified/absent/stale，对齐官方 post-dispatch backstop。
+37. **G23 插件格式适配器**：✅ M8 落地（M8a）——`aidlc_plugin parse|snippet` 读取插件 manifest（frontmatter id/name/version/stages/agents/scopes/sensors/rules）校验并生成 DSH preset 映射片段（阶段 runner、persona、规则贡献），additive seam 文档化。
+38. **G25 自动 resume-rebind**：✅ M8 落地（M8b）——`aidlc_resume` 非 parked 时输出续接摘要（活动意图 + 当前阶段 + 建议动作：aidlc_route → act → aidlc_commit），`activeIntentSummary` 过滤 running 注册表行。
+39. **codekb（brownfield 知识库）**：✅ M8 落地（M8c）——`aidlc_codekb index|query` 写 `<space>/codekb/<repo>/index.md` 条目（路径/类型/摘要/阶段引用）并 grep 查询，服务 reverse-engineering 阶段。
+40. **状态 fork/merge**：✅ M8 落地（M8d）——`aidlc_audit fork|merge` 发射 STATE_FORKED/MERGED + AUDIT_FORKED/MERGED 事件链；`forkStatePatch`/`mergeStatePatch` 提供字段/checkbox 并集语义（B 胜出、A completed 保留、runtime 字段豁免）。
+41. **tier → 模型路由**：✅ M8 落地（M8e）——`tierModelHint`（judgment→frontier / balanced→mid-tier / templated→fast）附加于 `aidlc_tiers` 输出，供子代理 provider/model 选择（preset 层）。
+42. **5 层规则冲突门**：✅ M8 落地（M8f）——`ruleConflictCheck` 检测同层重复 + 跨层矛盾（否定/许可动词剥离 + 核心词归一排序后极性比对），`aidlc_route` 附带 `conflicts` 数组；`aidlc_learnings promote <layer>` 实现 practices-promote。
+43. **goal 集成**：✅ M8 落地（M8g）——`goalDirective` 输出当前阶段/标记/下一动作建议，`aidlc_report` 附加 Goal 段，供 DSH goal 回合自动 route/commit 转发。
+44. **深度指导内容**：✅ M8 落地（M8h）——`depthGuidance(depth, stage)` 按 minimal/standard/comprehensive 输出意图/产物/审查三档指导，`aidlc_route` 指令附带 `depth_guidance`。
 
 ## 5. 升级路径
 
