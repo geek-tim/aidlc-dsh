@@ -47,20 +47,26 @@
 2. **审计分片位置/命名**：✅ M1a 已对齐 `<record>/audit/<host>-<clone>.md`（host=dsh，clone=sessionId）。
 3. **审计条目形态**：✅ M1a 已对齐 JSON 行（eventType + timestamp + fields）。
 4. **STAGE_SKIPPED 事件**：✅ M1b `aidlc_commit --result skipped` 发射 STAGE_SKIPPED + 标 [S]（audit-first）。
-5. **门禁实现**：v1 只做产物存在性检查；官方 gate 还做 traceability 链接完整性、孤儿产物、一致性检查（sensors）。v2 对齐方案：实现 traceability sensor 精简版（requirements→story→unit→code 映射校验）。
+5. **门禁实现**：✅ M4 落地 traceability sensor 精简版——`aidlc_sensor` 对 `traceability.json` 校验 coverage 状态枚举（OK/GAP/ORPHAN/Deferred/N/A）、coverage ⊆ upstream_ids、GAP/ORPHAN 检测（与官方 aidlc-sensor-traceability.ts 结果字段同名）。
 6. **状态版本守卫**：✅ M3 落地 `classifyStateVersion`——pre-v8/future 拒绝推进；`aidlc_doctor` 报告版本种类（v8/pre-v8/future/missing）。
 7. **阶段状态流转**：✅ M3 落地——`aidlc_jump` 跨相位时发射 PHASE_COMPLETED（forward 源相位）+ PHASE_VERIFIED + PHASE_STARTED（目标相位），与官方 jump 一致。
 8. **产物名**：✅ M2 落地——ARTIFACT_REGISTRY 按官方 artifact vocabulary 全量映射；门禁产物沿用官方无扩展名文件名。
-9. **sensor**：✅ M2 落地 required-sections（≥2 H2）+ unit-of-work-dependency 边图校验（无环）；traceability sensor 精简版列入 M4。
-10. **Bolt 模型**：✅ M2 落地 `aidlc_bolt`（start/complete/fail + set-autonomy）；M3 `aidlc_swarm` 落地确定性收敛裁判（prepare/check/finalize + SWARM_* 审计链）；Construction 按 Bolt 的 stage 选择列入 M4。
+9. **sensor**：✅ M2 落地 required-sections（≥2 H2）+ unit-of-work-dependency 边图校验（无环）；✅ M4 落地 traceability sensor（见偏差 5）。
+10. **Bolt 模型**：✅ M2 落地 `aidlc_bolt`（start/complete/fail + set-autonomy）；M3 `aidlc_swarm` 落地确定性收敛裁判；✅ M4 落地 `aidlc_bolt stage-selection <n> [boltPlan]`——从 bolt-plan 解析该 Bolt 的 construction stage 子集。
 11. **park/resume**：✅ M3 落地——runtime-only `Parked` / `Parked At Stage` 字段（官方 aidlc-state.ts 语义），route 的 stale-by-progress parked directive，WORKFLOW_PARKED/UNPARKED 事件。
 12. **jump**：✅ M3 落地——resolve（direction + affected_stages）/ execute（forward 标 [S]、backward/redo 重置、target [-]、scope 网格校验）+ STAGE_JUMPED。
 13. **usage ledger**：✅ M3 落地——官方 `aidlc/.aidlc-sessions/usage-ledger.json`（schemaVersion 1，totals + byStage + byModel，无审计事件——账本即记录）。
-14. **reviewer**：✅ M3 落地——REVIEW_REQUESTED/COMPLETED/CLASS_CHANGED/FREEZE_BLOCKED；receipt `<record>/<phase>/<stage>-review.md`；2 轮上限；新鲜性校验（需在最新 STAGE_STARTED 后）列入 M4。
+14. **reviewer**：✅ M3 落地——REVIEW_REQUESTED/COMPLETED/CLASS_CHANGED/FREEZE_BLOCKED；receipt `<record>/<phase>/<stage>-review.md`；2 轮上限；✅ M4 落地新鲜性校验——`aidlc_commit completed` 对 review-requested 阶段要求最新 STAGE_STARTED 后的 REVIEW_COMPLETED（守卫在 commit，不在 review complete，避免死锁）。
 15. **worktree**：✅ M3 落地——list/status 经 shell 只读执行；create/merge/discard 输出精确 git 命令 + WORKTREE_* 审计（DSH 沙箱内不代跑写操作）。
+16. **intents.json 注册表**：✅ M4 落地（G24）——官方 `aidlc/spaces/<space>/intents.json`；UUIDv7（48-bit 时间戳前缀 + v7 版本位）、slugify、`<YYMMDD>-<slug>` dirName、`{uuid, slug, dirName, scope, repos, status}`；`aidlc_intents list|json|check`。
+17. **阶段 frontmatter 编译**：✅ M4 落地（G26 精简）——`aidlc_graph compile|validate` 解析 vendored 33 个 stage frontmatter 为 graph 并校验与静态表漂移（number 由 phase 顺序派生，仅显式不一致报警）。
+18. **tiers**：✅ M4 落地（G27）——PERSONAS（15 条，tier 来自官方 agent frontmatter）+ `personaForStage`（阶段 → lead persona）；`aidlc_tiers` 输出映射（模型路由提示）。
+19. **persona vendored**：✅ M4 落地（G28）——operations/composer/architecture-reviewer 补入 `reference/personas/`（14 个官方 agent 全量）。
+20. **G25 fresh-session handoff**：✅ 部分落地——`aidlc_intents` 列活动意图、`aidlc_report` 续接、注册表查询；自动 resume-rebind 随 DSH 会话机制（文档级）。
+21. **G23 插件格式映射**：文档级（P3 长尾）——官方 plugin 目录格式 ↔ DSH preset/动态插件映射，未实现官方格式适配器。
 
 ## 5. 升级路径
 
 - **状态 schema**：官方 `CURRENT_STATE_VERSION` 变更 → 同步 `scripts/aidlc-state.mjs` 的 `STATE_VERSION`、`reference/state-format.md`、插件内联段；旧状态文件按 `classifyStateVersion` 语义拒绝（✅ 偏差 6 已落地）。
-- **vendored 内容**：`/tmp/aidlc-workflows`（v2 分支）重新 `cp` 到 `~/.dsh/.agent-presets/aidlc/reference/` 后跑 `node scripts/aidlc-state.test.mjs`（118 断言）+ 各里程碑集成断言。
+- **vendored 内容**：`/tmp/aidlc-workflows`（v2 分支）重新 `cp` 到 `~/.dsh/.agent-presets/aidlc/reference/` 后跑 `node scripts/aidlc-state.test.mjs`（151 断言）+ 各里程碑集成断言。
 - **审计对齐**：按偏差 2/3/4 逐项落地后更新本文档状态为 ✅。
