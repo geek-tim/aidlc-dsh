@@ -110,10 +110,10 @@
 
 ## 5. 兼容性矩阵终态
 
-`docs/COMPATIBILITY.md` 21 条偏差：
+`docs/COMPATIBILITY.md` 21 条偏差 + M5-M8 扩展（共 44 条）：
 
-- ✅ 已对齐（18 条）：审计分片/形态（2/3）、STAGE_SKIPPED（4）、traceability 门禁（5）、版本守卫（6）、阶段流转（7）、产物名（8）、sensor（9）、Bolt 模型（10）、park（11）、jump（12）、usage ledger（13）、reviewer（14）、worktree（15）、intents 注册表（16）、frontmatter 编译（17）、tiers（18）、persona vendored（19）。
-- ⚠️ 部分/文档级（3 条）：v1 扩展字段（1，有意保留）、G25 handoff（20）、G23 插件格式映射（21）。
+- ✅ 已对齐（43 条）：审计分片/形态（2/3）、STAGE_SKIPPED（4）、traceability 门禁（5）、版本守卫（6）、阶段流转（7）、产物名（8）、sensor（9）、Bolt 模型（10）、park（11）、jump（12）、usage ledger（13）、reviewer（14）、worktree（15）、intents 注册表（16）、frontmatter 编译（17）、tiers（18）、persona vendored（19）；M5 全量图/配置/sensors/审计查询/意图生命周期（22-25）；M6 转换守卫/自动 sensor/freeze/plan-approval/5 层规则/drift 医生（26-30）；M7 ARS compose/Bolt 状态机/mob 并行/statusline/worktree verify（31-36）；M8 G23 适配器/G25 resume/codekb/fork-merge/tier 路由/冲突门/goal 集成/depth 指导（37-44）。
+- ⚠️ 有意保留（1 条）：v1 扩展字段（1，`Active Space`/`Intent Label` 供工具定位记录目录，官方忽略不冲突）。
 
 **互操作性红线守住**：`aidlc-state.md` 保持官方 schema v8 逐字一致，官方 shell 可互读。
 
@@ -121,7 +121,7 @@
 
 ## 6. 结论
 
-**验收通过。** 四个里程碑（P0 内核 → P1 协议 → P2 机制 → P3 对齐）全部落地并经验证：
+**验收通过。** 全部八个里程碑（P0 内核 → P1 协议 → P2 机制 → P3 对齐 → M5 协议完备 → M6 hooks 核心 → M7 执行模型 → M8 长尾）落地并经验证：
 
 - 官方 v2 的**确定性内核**（directive 路由、82 事件、门禁仪式、scope 网格、传感器、swarm 裁判）已移植到 DSH 动态插件；
 - **互操作面**（状态文件、审计分片、产物注册表、usage ledger、intents 注册表）与官方布局一致，官方 CLI 可识别；
