@@ -129,7 +129,7 @@ AWS AIDLC（AI-Driven Development Life Cycle）2.0 是 [awslabs/aidlc-workflows]
 
 - 读取/解析 `aidlc-state.md`（schema v8 对齐：workflow/phase/stage 三态机字段 + scope + depth + autonomy mode）；
 - 维护 record 目录路径解析（`aidlc/spaces/<space>/intents/<YYMMDD>-<label>/`）；
-- 提供 RPC：`get-state`、`get-artifacts`、`get-audit-tail`（供 Client 面板轮询/推送）。
+- 提供 RPC：`get-state`、`get-artifacts`、`get-audit-tail`（供 Client 面板轮询拉取，见 §6.2）。
 
 ### 5.3 依赖服务
 
@@ -147,7 +147,8 @@ AWS AIDLC（AI-Driven Development Life Cycle）2.0 是 [awslabs/aidlc-workflows]
 
 ### 6.2 数据流
 
-- Client 通过 `host.call` 调用 Host RPC（`get-state` / `get-artifacts` / `get-audit-tail`）拉取；Host 状态变更时经 Package-private 通道推送，Client 更新面板；
+- 动态插件 RPC 方向为 Client→Host：Client 通过 `host.call` 调用 Host RPC（`get-state` / `get-artifacts` / `get-audit-tail`）拉取面板数据；
+- 刷新时机：面板打开时拉取一次；conductor 每次工具调用（`aidlc_*`）返回后、以及用户手动刷新时重新拉取；不依赖不存在的 Host→Client 推送通道；
 - 只传 JSON 叶子数据（阶段名、stage 号、状态枚举、产物路径/存在性、门禁结果），不序列化任何 live 对象；
 - 界面语言：中文；阶段/stage/产物名称保留官方英文。
 
