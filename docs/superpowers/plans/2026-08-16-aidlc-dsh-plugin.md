@@ -309,7 +309,7 @@ export function auditEntry(text) {
 - [ ] **Step 4: 运行测试确认通过**
 
 Run: `node scripts/aidlc-state.test.mjs`
-Expected: `13 passed, 0 failed`，exit 0。
+Expected: `12 passed, 0 failed`，exit 0。
 
 - [ ] **Step 5: 提交**
 
@@ -1235,7 +1235,7 @@ import('./scripts/aidlc-state.mjs').then(async m => {
 })"
 ```
 
-Expected: `13 passed, 0 failed` 且 `completed/skipped: <N> / 33; lifecycle: CONSTRUCTION; status: Running`。
+Expected: `12 passed, 0 failed` 且 `completed/skipped: <N> / 33; lifecycle: CONSTRUCTION; status: Running`。
 
 - [ ] **Step 7: 面板验证**
 
@@ -1262,7 +1262,7 @@ git add docs && git commit -m "docs: e2e walkthrough notes"
 
 - [ ] **Step 2: 修正差异**
 
-若字段名/节名/格式与官方不一致：改 `scripts/aidlc-state.mjs`（defaultState/parseState）→ 跑 `node scripts/aidlc-state.test.mjs` 到 `13 passed, 0 failed` → 同步改 `plugin/host.js` 内联段 → 重新 `cordis_define`（kind existing，新 package）→ `cordis_run`（mode update）→ 重跑 Task 8 Step 3 断言。
+若字段名/节名/格式与官方不一致：改 `scripts/aidlc-state.mjs`（defaultState/parseState）→ 跑 `node scripts/aidlc-state.test.mjs` 到 `12 passed, 0 failed` → 同步改 `plugin/host.js` 内联段 → 重新 `cordis_define`（kind existing，新 package）→ `cordis_run`（mode update）→ 重跑 Task 8 Step 3 断言。
 
 - [ ] **Step 3: 记录已知偏差**
 
@@ -1304,7 +1304,7 @@ git add -A && git commit -m "docs: official compatibility alignment + deviations
 4. 状态文件：`<workspace>/aidlc-state.md`、`audit/`、`aidlc/spaces/<space>/intents/<YYMMDD>-<label>/`——与官方 Claude Code / Kiro shell 互通。
 
 ## 验证
-- 单测：`node scripts/aidlc-state.test.mjs`（13 断言）。
+- 单测：`node scripts/aidlc-state.test.mjs`（12 断言）。
 - 集成：Task 8/10 的断言命令（gate/next/report/audit 行为）。
 - 兼容性：`docs/COMPATIBILITY.md` 记录 v1 偏差与升级路径。
 
