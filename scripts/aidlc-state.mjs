@@ -856,4 +856,241 @@ export function worktreeEvent(action) {
   if (action === 'discard') return 'WORKTREE_DISCARDED'
   return null
 }
+
+// ==== M4a: intents registry — official uuidv7 + slugify + intents.json ====
+
+export function uuidv7() {
+  const rnd = () => Math.floor(Math.random() * 0x100000000).toString(16).padStart(8, '0')
+  const hex = (rnd() + rnd() + rnd() + rnd()).slice(0, 32)
+  const ms = Date.now()
+  const tsHex = ms.toString(16).padStart(12, '0').slice(-12)
+  const body = `${tsHex}7${hex.slice(13)}`
+  return `${body.slice(0, 8)}-${body.slice(8, 12)}-${body.slice(12, 16)}-${body.slice(16, 20)}-${body.slice(20, 32)}`
+}
+
+export function idSuffix(uuid, length = 8) {
+  return uuid.replace(/-/g, '').slice(-length)
+}
+
+export function slugify(text, maxLength = 48) {
+  let s = String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, maxLength)
+    .replace(/-+$/g, '')
+  if (!/^[a-z]/.test(s)) s = `intent-${s}`.replace(/-+$/g, '')
+  if (s.length === 0) s = 'intent'
+  return s
+}
+
+export function intentsRegistryPath(space) { return `aidlc/spaces/${space}/intents.json` }
+
+export function intentDirName(label, uuid) {
+  // official SPIKE layout: <YYMMDD>-<short-label>; uuid kept in the registry row
+  const d = new Date()
+  const pad = n => String(n).padStart(2, '0')
+  return `${d.getFullYear().toString().slice(2)}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${slugify(label)}`
+}
+
+export function appendIntentEntry(list, { slug, scope, label }) {
+  const uuid = uuidv7()
+  const entry = { uuid, slug, dirName: intentDirName(label || slug, uuid), scope: scope || 'mvp', repos: [], status: 'running' }
+  return { list: (list || []).concat([entry]), entry }
+}
+
+export function parseIntentsRegistry(text) {
+  try { return JSON.parse(text || '[]') } catch (e) { return [] }
+}
+
+// ==== M4b: stage frontmatter compile (Variant A3, lite) ====
+
+export function parseStageFrontmatter(md) {
+  const m = String(md || '').match(/^---\n([\s\S]*?)\n---/)
+  if (!m) return null
+  const fields = {}
+  const lines = m[1].split('\n')
+  let listKey = null
+  for (const line of lines) {
+    const listItem = line.match(/^  - (.+)$/)
+    if (listItem && listKey) {
+      fields[listKey].push(listItem[1].trim())
+      continue
+    }
+    listKey = null
+    const kv = line.match(/^(\w+):\s*(.*)$/)
+    if (!kv) continue
+    const key = kv[1]
+    const val = kv[2]
+    if (val === '') {
+      listKey = key
+      fields[key] = []
+    } else if (val.startsWith('[')) {
+      fields[key] = val.slice(1, -1).split(',').map(s => s.trim()).filter(Boolean)
+    } else if (val === 'true' || val === 'false') {
+      fields[key] = val === 'true'
+    } else {
+      fields[key] = val
+    }
+  }
+  return fields
+}
+
+export function compileStageGraph(frontmatters) {
+  const out = []
+  for (const [slug, fm] of Object.entries(frontmatters)) {
+    if (!fm || fm.slug !== slug) continue
+    out.push({
+      slug,
+      number: fm.number || '',
+      phase: fm.phase || '',
+      execution: fm.execution || 'CONDITIONAL',
+      mode: fm.mode || 'inline',
+      lead_agent: fm.lead_agent || 'aidlc-product-agent',
+      produces: fm.produces || [],
+      sensors: fm.sensors || [],
+      scopes: fm.scopes || [],
+    })
+  }
+  return out.sort((a, b) => stageOrder(a.slug) - stageOrder(b.slug))
+}
+
+export function validateGraphAgainstStatic(graph) {
+  const issues = []
+  for (const g of graph) {
+    const s = STAGES.find(x => x.id === g.slug)
+    if (!s) { issues.push(`graph has unknown stage ${g.slug}`); continue }
+    if (s.phase !== g.phase) issues.push(`${g.slug}: phase mismatch (static ${s.phase} vs frontmatter ${g.phase})`)
+    // number is derived from phase order by the official compile pipeline, not
+    // stored in frontmatter — only flag when frontmatter explicitly disagrees
+    if (g.number && s.number !== g.number) issues.push(`${g.slug}: number mismatch (static ${s.number} vs frontmatter ${g.number})`)
+    const staticProduces = ARTIFACT_REGISTRY[g.slug] || []
+    const fmProduces = g.produces || []
+    const missing = staticProduces.filter(p => !fmProduces.includes(p))
+    if (missing.length) issues.push(`${g.slug}: static registry produces not in frontmatter: ${missing.join(', ')}`)
+    const extra = fmProduces.filter(p => !staticProduces.includes(p))
+    if (extra.length) issues.push(`${g.slug}: frontmatter produces not in static registry: ${extra.join(', ')}`)
+  }
+  return { ok: issues.length === 0, issues }
+}
+
+// ==== M4c: personas + tiers ====
+
+export const PERSONAS = [
+  { id: 'aidlc-orchestrator', name: 'Orchestrator', tier: 'templated', domain: 'engine' },
+  { id: 'aidlc-product-agent', name: 'Product Agent', tier: 'judgment', domain: 'product' },
+  { id: 'aidlc-product-lead-agent', name: 'Product Lead', tier: 'balanced', domain: 'product-lead' },
+  { id: 'aidlc-architect-agent', name: 'Architect', tier: 'judgment', domain: 'architecture' },
+  { id: 'aidlc-architecture-reviewer-agent', name: 'Architecture Reviewer', tier: 'balanced', domain: 'architecture-review' },
+  { id: 'aidlc-design-agent', name: 'Design Agent', tier: 'judgment', domain: 'design' },
+  { id: 'aidlc-developer-agent', name: 'Developer', tier: 'judgment', domain: 'development' },
+  { id: 'aidlc-quality-agent', name: 'Quality Agent', tier: 'judgment', domain: 'quality' },
+  { id: 'aidlc-devsecops-agent', name: 'DevSecOps', tier: 'judgment', domain: 'security' },
+  { id: 'aidlc-delivery-agent', name: 'Delivery Agent', tier: 'templated', domain: 'delivery' },
+  { id: 'aidlc-compliance-agent', name: 'Compliance', tier: 'judgment', domain: 'compliance' },
+  { id: 'aidlc-aws-platform-agent', name: 'AWS Platform', tier: 'judgment', domain: 'platform' },
+  { id: 'aidlc-pipeline-deploy-agent', name: 'Pipeline Deploy', tier: 'templated', domain: 'deployment' },
+  { id: 'aidlc-operations-agent', name: 'Operations', tier: 'templated', domain: 'operations' },
+  { id: 'aidlc-composer-agent', name: 'Composer', tier: 'judgment', domain: 'composition' },
+]
+
+export function personaForStage(stageId) {
+  const s = STAGES.find(x => x.id === stageId)
+  const map = {
+    'workspace-scaffold': 'aidlc-orchestrator', 'workspace-detection': 'aidlc-orchestrator', 'state-init': 'aidlc-orchestrator',
+    'intent-capture': 'aidlc-product-agent', 'market-research': 'aidlc-product-agent', 'feasibility': 'aidlc-product-agent',
+    'scope-definition': 'aidlc-product-agent', 'team-formation': 'aidlc-product-agent', 'rough-mockups': 'aidlc-design-agent',
+    'approval-handoff': 'aidlc-product-lead-agent', 'reverse-engineering': 'aidlc-architect-agent',
+    'practices-discovery': 'aidlc-delivery-agent', 'requirements-analysis': 'aidlc-product-agent',
+    'user-stories': 'aidlc-product-agent', 'refined-mockups': 'aidlc-design-agent', 'domain-design': 'aidlc-architect-agent',
+    'units-generation': 'aidlc-architect-agent', 'contract-design': 'aidlc-architect-agent',
+    'delivery-planning': 'aidlc-delivery-agent', 'functional-design': 'aidlc-developer-agent',
+    'nfr-requirements': 'aidlc-devsecops-agent', 'nfr-design': 'aidlc-architect-agent',
+    'infrastructure-design': 'aidlc-aws-platform-agent', 'code-generation': 'aidlc-developer-agent',
+    'build-and-test': 'aidlc-quality-agent', 'ci-pipeline': 'aidlc-pipeline-deploy-agent',
+    'deployment-pipeline': 'aidlc-pipeline-deploy-agent', 'environment-provisioning': 'aidlc-aws-platform-agent',
+    'deployment-execution': 'aidlc-pipeline-deploy-agent', 'observability-setup': 'aidlc-operations-agent',
+    'incident-response': 'aidlc-operations-agent', 'performance-validation': 'aidlc-quality-agent',
+    'feedback-optimization': 'aidlc-operations-agent',
+  }
+  const personaId = (s && map[s.id]) || 'aidlc-product-agent'
+  return PERSONAS.find(p => p.id === personaId) || null
+}
+
+// ==== M4d: traceability sensor (official subset) ====
+
+export function traceabilityCheck(jsonText) {
+  let obj = null
+  try { obj = JSON.parse(String(jsonText || '')) } catch (e) { return { pass: false, reason: 'invalid json', gaps: [], orphans: [], invalid: [], missing: [] } }
+  if (!obj || typeof obj !== 'object') return { pass: false, reason: 'not an object', gaps: [], orphans: [], invalid: [], missing: [] }
+  const upstream = Array.isArray(obj.upstream_ids) ? obj.upstream_ids : []
+  const coverage = Array.isArray(obj.coverage) ? obj.coverage : []
+  const reverse = Array.isArray(obj.reverse) ? obj.reverse : []
+  const VALID_STATUS = ['OK', 'GAP', 'ORPHAN', 'Deferred', 'N/A']
+  const gaps = [], orphans = [], invalid = [], missing = []
+  if (coverage.length === 0) return { pass: false, reason: 'no coverage entries', gaps, orphans, invalid, missing }
+  for (const entry of coverage) {
+    if (!entry || typeof entry.id !== 'string' || !entry.id) { invalid.push(String(entry && entry.id || '(missing id)')); continue }
+    if (!VALID_STATUS.includes(entry.status)) { invalid.push(`${entry.id}:${entry.status}`); continue }
+    if (entry.status === 'GAP' || entry.status === 'ORPHAN') gaps.push(entry.id)
+    if (entry.status === 'ORPHAN') orphans.push(entry.id)
+    if (!upstream.includes(entry.id) && entry.status !== 'ORPHAN' && entry.status !== 'N/A') missing.push(entry.id)
+  }
+  for (const id of upstream) {
+    if (!coverage.some(c => c.id === id)) orphans.push(id)
+  }
+  const pass = gaps.length === 0 && orphans.length === 0 && invalid.length === 0 && missing.length === 0
+  return { pass, reason: pass ? 'clean' : `${gaps.length} gaps, ${orphans.length} orphans, ${invalid.length} invalid, ${missing.length} missing`, gaps, orphans, invalid, missing }
+}
+
+// ==== M4e: reviewer freshness — REVIEW_COMPLETED after latest STAGE_STARTED ====
+
+export function hasFreshReview(auditLines, stage) {
+  let started = null
+  let reviewed = null
+  for (const line of auditLines) {
+    let e = null
+    try { e = JSON.parse(line) } catch (err) { e = null }
+    if (e && e.eventType && e.timestamp) {
+      if (e.eventType === 'STAGE_STARTED' && e.stage === stage) started = e.timestamp
+      if (e.eventType === 'REVIEW_COMPLETED' && e.stage === stage) reviewed = e.timestamp
+      continue
+    }
+    const m = String(line).match(/^- (\d{2}:\d{2}:\d{2}) (\S+)/)
+    if (!m) continue
+    const stamp = `${new Date().toISOString().slice(0, 10)}T${m[1]}.000Z`
+    if (m[2] === 'STAGE_STARTED' && line.includes(stage)) started = stamp
+    if (m[2] === 'REVIEW_COMPLETED' && line.includes(stage)) reviewed = stamp
+  }
+  if (!reviewed) return false
+  if (!started) return true
+  return reviewed >= started
+}
+
+// ==== M4f: bolt stage selection — construction stages per bolt ====
+
+export function boltStages(boltPlanText, boltNo) {
+  const text = String(boltPlanText || '')
+  // bolt-plan frontmatter or section: bolts: [{no, stages: [3.1,...]}]
+  const m = text.match(/bolt[s]?:?\s*\[?([\s\S]*?)\]?\s*(\n---|\n##|\n#|$)/)
+  const out = []
+  if (m) {
+    const seg = m[1]
+    const blocks = Array.from(seg.matchAll(/\{([^{}]*)\}/g)).map(b => b[1])
+    for (const b of blocks) {
+      const noM = b.match(/no:\s*(\d+)/)
+      const stagesM = b.match(/stages:\s*\[([^\]]*)\]/)
+      if (noM && stagesM && parseInt(noM[1], 10) === boltNo) {
+        out.push(...stagesM[1].split(',').map(s => s.trim()).filter(Boolean))
+      }
+    }
+  }
+  if (out.length === 0) {
+    // fallback: official default — construction stages 3.1-3.7 round-robin by bolt
+    const construction = STAGES.filter(s => s.phase === 'construction').map(s => s.number)
+    const idx = (boltNo - 1) % Math.max(construction.length, 1)
+    out.push(construction[idx])
+  }
+  return out.map(n => { const s = STAGES.find(x => x.number === n); return s ? s.id : n })
+}
 // ==== stateEngine end ====

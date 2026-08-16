@@ -1,4 +1,4 @@
-import { STATE_VERSION, PHASES, STAGES, GATE_ARTIFACTS, defaultState, parseState, stageOrder, gateRequired, auditEntry, EVENTS, auditJson, auditShardPath, routeDirective, reportTransition, applyPatch, SCOPES, stagesForScope, detectScope, hasHumanTurnSince, ARTIFACT_REGISTRY, artifactPath, isArtifactOf, runtimeGraph, requiredSectionsCheck, autonomyModeValid, stageRunnerInfo, memoryDir, knowledgeDir, classifyStateVersion, parkPatch, unparkPatch, jumpResolve, jumpExecute, doctorReport, usageLedgerPath, emptyUsageLedger, foldUsageLedger, swarmPrepare, swarmCheck, swarmFinalize, reviewPath, reviewTransition, worktreeCmd, worktreeEvent } from './aidlc-state.mjs'
+import { STATE_VERSION, PHASES, STAGES, GATE_ARTIFACTS, defaultState, parseState, stageOrder, gateRequired, auditEntry, EVENTS, auditJson, auditShardPath, routeDirective, reportTransition, applyPatch, SCOPES, stagesForScope, detectScope, hasHumanTurnSince, ARTIFACT_REGISTRY, artifactPath, isArtifactOf, runtimeGraph, requiredSectionsCheck, autonomyModeValid, stageRunnerInfo, memoryDir, knowledgeDir, classifyStateVersion, parkPatch, unparkPatch, jumpResolve, jumpExecute, doctorReport, usageLedgerPath, emptyUsageLedger, foldUsageLedger, swarmPrepare, swarmCheck, swarmFinalize, reviewPath, reviewTransition, worktreeCmd, worktreeEvent, uuidv7, idSuffix, slugify, intentsRegistryPath, intentDirName, appendIntentEntry, parseIntentsRegistry, parseStageFrontmatter, compileStageGraph, validateGraphAgainstStatic, PERSONAS, personaForStage, traceabilityCheck, hasFreshReview, boltStages } from './aidlc-state.mjs'
 
 let passed = 0, failed = 0
 function check(name, cond) {
@@ -225,6 +225,73 @@ check('worktreeCmd list', worktreeCmd('list').startsWith('git '))
 check('worktreeCmd create branch', worktreeCmd('create', { name: 'w1' }).includes('-b bolt/w1'))
 check('worktreeEvent create', worktreeEvent('create') === 'WORKTREE_CREATED')
 check('worktreeEvent list null', worktreeEvent('list') === null)
+
+// ── M4a: intents registry ────────────────────────────────────────────────────
+const u1 = uuidv7()
+check('uuidv7 shape', /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(u1))
+check('uuidv7 unique', uuidv7() !== u1)
+check('idSuffix 8', /^[0-9a-f]{8}$/.test(idSuffix(u1, 8)))
+check('slugify kebab', slugify('Build the Auth Service!') === 'build-the-auth-service')
+check('slugify leading letter', /^[a-z]/.test(slugify('123 thing')))
+check('slugify empty fallback', slugify('') === 'intent')
+check('intentsRegistryPath', intentsRegistryPath('dev') === 'aidlc/spaces/dev/intents.json')
+const app = appendIntentEntry([], { slug: 'auth-service', scope: 'feature', label: 'Build the Auth Service' })
+check('appendIntentEntry row shape', app.entry.uuid && app.entry.dirName && app.entry.status === 'running' && app.entry.scope === 'feature')
+check('appendIntentEntry appends', app.list.length === 1)
+check('appendIntentEntry dirName dated', /^\d{6}-/.test(app.entry.dirName))
+const regRound = parseIntentsRegistry(JSON.stringify(app.list))
+check('parseIntentsRegistry roundtrip', regRound.length === 1 && regRound[0].slug === 'auth-service')
+check('parseIntentsRegistry malformed tolerant', parseIntentsRegistry('not json').length === 0)
+
+// ── M4b: frontmatter compile ─────────────────────────────────────────────────
+const fmMd = '---\nslug: requirements-analysis\nphase: inception\nnumber: 2.3\nexecution: ALWAYS\nmode: inline\nlead_agent: aidlc-product-agent\nproduces:\n  - requirements\n  - requirements-analysis-questions\nsensors:\n  - required-sections\nscopes:\n  - enterprise\n---\n# Body\n'
+const fm = parseStageFrontmatter(fmMd)
+check('parseStageFrontmatter slug', fm.slug === 'requirements-analysis')
+check('parseStageFrontmatter produces list', Array.isArray(fm.produces) && fm.produces.includes('requirements'))
+const graph = compileStageGraph({ 'requirements-analysis': fm })
+check('compileStageGraph entry', graph.length === 1 && graph[0].number === '2.3')
+const vg = validateGraphAgainstStatic(graph)
+check('validateGraphAgainstStatic ok on aligned', vg.ok === true)
+const fmBad = { slug: 'requirements-analysis', phase: 'construction', number: '9.9', produces: ['nope'] }
+const vgBad = validateGraphAgainstStatic([Object.assign({}, fmBad, { slug: 'requirements-analysis' })])
+check('validateGraphAgainstStatic flags drift', vgBad.ok === false && vgBad.issues.length >= 3)
+
+// ── M4c: personas + tiers ────────────────────────────────────────────────────
+check('PERSONAS has 15', PERSONAS.length === 15)
+check('PERSONAS tiers valid', PERSONAS.every(p => ['judgment', 'balanced', 'templated'].includes(p.tier)))
+check('personaForStage developer', personaForStage('code-generation').id === 'aidlc-developer-agent')
+check('personaForStage composer absent fallback', personaForStage('intent-capture').id === 'aidlc-product-agent')
+
+// ── M4d: traceability sensor ─────────────────────────────────────────────────
+const trGood = JSON.stringify({ upstream_ids: ['FR1', 'FR2'], coverage: [{ id: 'FR1', status: 'OK' }, { id: 'FR2', status: 'OK' }] })
+check('traceability pass clean', traceabilityCheck(trGood).pass === true)
+const trGap = JSON.stringify({ upstream_ids: ['FR1'], coverage: [{ id: 'FR1', status: 'GAP' }] })
+check('traceability gap', traceabilityCheck(trGap).pass === false && traceabilityCheck(trGap).gaps.includes('FR1'))
+const trOrphan = JSON.stringify({ upstream_ids: ['FR1'], coverage: [{ id: 'FR1', status: 'OK' }, { id: 'FR9', status: 'OK' }] })
+check('traceability coverage not in upstream', traceabilityCheck(trOrphan).missing.includes('FR9'))
+const trBadStatus = JSON.stringify({ upstream_ids: ['FR1'], coverage: [{ id: 'FR1', status: 'MAYBE' }] })
+check('traceability invalid status', traceabilityCheck(trBadStatus).invalid.length === 1)
+check('traceability invalid json', traceabilityCheck('{oops').pass === false)
+check('traceability empty coverage', traceabilityCheck('{"upstream_ids":[],"coverage":[]}').reason === 'no coverage entries')
+
+// ── M4e: reviewer freshness ──────────────────────────────────────────────────
+const freshAudit = [
+  JSON.stringify({ eventType: 'STAGE_STARTED', timestamp: '2026-08-16T10:00:00Z', stage: 'intent-capture' }),
+  JSON.stringify({ eventType: 'REVIEW_COMPLETED', timestamp: '2026-08-16T10:05:00Z', stage: 'intent-capture' }),
+]
+check('hasFreshReview true', hasFreshReview(freshAudit, 'intent-capture') === true)
+const staleAudit = [
+  JSON.stringify({ eventType: 'REVIEW_COMPLETED', timestamp: '2026-08-16T09:00:00Z', stage: 'intent-capture' }),
+  JSON.stringify({ eventType: 'STAGE_STARTED', timestamp: '2026-08-16T10:00:00Z', stage: 'intent-capture' }),
+]
+check('hasFreshReview stale', hasFreshReview(staleAudit, 'intent-capture') === false)
+check('hasFreshReview none', hasFreshReview([], 'intent-capture') === false)
+
+// ── M4f: bolt stage selection ────────────────────────────────────────────────
+const boltPlan = '---\nbolts:\n  - {no: 1, stages: [3.1, 3.2]}\n  - {no: 2, stages: [3.5]}\n---\n'
+check('boltStages bolt1', boltStages(boltPlan, 1).includes('functional-design'))
+check('boltStages bolt2', boltStages(boltPlan, 2).includes('code-generation'))
+check('boltStages fallback', boltStages('', 1).length >= 1)
 
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

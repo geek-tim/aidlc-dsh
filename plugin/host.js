@@ -859,7 +859,246 @@ function worktreeEvent(action) {
   if (action === 'discard') return 'WORKTREE_DISCARDED'
   return null
 }
+
+// ==== M4a: intents registry — official uuidv7 + slugify + intents.json ====
+
+function uuidv7() {
+  const rnd = () => Math.floor(Math.random() * 0x100000000).toString(16).padStart(8, '0')
+  const hex = (rnd() + rnd() + rnd() + rnd()).slice(0, 32)
+  const ms = Date.now()
+  const tsHex = ms.toString(16).padStart(12, '0').slice(-12)
+  const body = `${tsHex}7${hex.slice(13)}`
+  return `${body.slice(0, 8)}-${body.slice(8, 12)}-${body.slice(12, 16)}-${body.slice(16, 20)}-${body.slice(20, 32)}`
+}
+
+function idSuffix(uuid, length = 8) {
+  return uuid.replace(/-/g, '').slice(-length)
+}
+
+function slugify(text, maxLength = 48) {
+  let s = String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, maxLength)
+    .replace(/-+$/g, '')
+  if (!/^[a-z]/.test(s)) s = `intent-${s}`.replace(/-+$/g, '')
+  if (s.length === 0) s = 'intent'
+  return s
+}
+
+function intentsRegistryPath(space) { return `aidlc/spaces/${space}/intents.json` }
+
+function intentDirName(label, uuid) {
+  // official SPIKE layout: <YYMMDD>-<short-label>; uuid kept in the registry row
+  const d = new Date()
+  const pad = n => String(n).padStart(2, '0')
+  return `${d.getFullYear().toString().slice(2)}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${slugify(label)}`
+}
+
+function appendIntentEntry(list, { slug, scope, label }) {
+  const uuid = uuidv7()
+  const entry = { uuid, slug, dirName: intentDirName(label || slug, uuid), scope: scope || 'mvp', repos: [], status: 'running' }
+  return { list: (list || []).concat([entry]), entry }
+}
+
+function parseIntentsRegistry(text) {
+  try { return JSON.parse(text || '[]') } catch (e) { return [] }
+}
+
+// ==== M4b: stage frontmatter compile (Variant A3, lite) ====
+
+function parseStageFrontmatter(md) {
+  const m = String(md || '').match(/^---\n([\s\S]*?)\n---/)
+  if (!m) return null
+  const fields = {}
+  const lines = m[1].split('\n')
+  let listKey = null
+  for (const line of lines) {
+    const listItem = line.match(/^  - (.+)$/)
+    if (listItem && listKey) {
+      fields[listKey].push(listItem[1].trim())
+      continue
+    }
+    listKey = null
+    const kv = line.match(/^(\w+):\s*(.*)$/)
+    if (!kv) continue
+    const key = kv[1]
+    const val = kv[2]
+    if (val === '') {
+      listKey = key
+      fields[key] = []
+    } else if (val.startsWith('[')) {
+      fields[key] = val.slice(1, -1).split(',').map(s => s.trim()).filter(Boolean)
+    } else if (val === 'true' || val === 'false') {
+      fields[key] = val === 'true'
+    } else {
+      fields[key] = val
+    }
+  }
+  return fields
+}
+
+function compileStageGraph(frontmatters) {
+  const out = []
+  for (const [slug, fm] of Object.entries(frontmatters)) {
+    if (!fm || fm.slug !== slug) continue
+    out.push({
+      slug,
+      number: fm.number || '',
+      phase: fm.phase || '',
+      execution: fm.execution || 'CONDITIONAL',
+      mode: fm.mode || 'inline',
+      lead_agent: fm.lead_agent || 'aidlc-product-agent',
+      produces: fm.produces || [],
+      sensors: fm.sensors || [],
+      scopes: fm.scopes || [],
+    })
+  }
+  return out.sort((a, b) => stageOrder(a.slug) - stageOrder(b.slug))
+}
+
+function validateGraphAgainstStatic(graph) {
+  const issues = []
+  for (const g of graph) {
+    const s = STAGES.find(x => x.id === g.slug)
+    if (!s) { issues.push(`graph has unknown stage ${g.slug}`); continue }
+    if (s.phase !== g.phase) issues.push(`${g.slug}: phase mismatch (static ${s.phase} vs frontmatter ${g.phase})`)
+    // number is derived from phase order by the official compile pipeline, not
+    // stored in frontmatter — only flag when frontmatter explicitly disagrees
+    if (g.number && s.number !== g.number) issues.push(`${g.slug}: number mismatch (static ${s.number} vs frontmatter ${g.number})`)
+    const staticProduces = ARTIFACT_REGISTRY[g.slug] || []
+    const fmProduces = g.produces || []
+    const missing = staticProduces.filter(p => !fmProduces.includes(p))
+    if (missing.length) issues.push(`${g.slug}: static registry produces not in frontmatter: ${missing.join(', ')}`)
+    const extra = fmProduces.filter(p => !staticProduces.includes(p))
+    if (extra.length) issues.push(`${g.slug}: frontmatter produces not in static registry: ${extra.join(', ')}`)
+  }
+  return { ok: issues.length === 0, issues }
+}
+
+// ==== M4c: personas + tiers ====
+
+const PERSONAS = [
+  { id: 'aidlc-orchestrator', name: 'Orchestrator', tier: 'templated', domain: 'engine' },
+  { id: 'aidlc-product-agent', name: 'Product Agent', tier: 'judgment', domain: 'product' },
+  { id: 'aidlc-product-lead-agent', name: 'Product Lead', tier: 'balanced', domain: 'product-lead' },
+  { id: 'aidlc-architect-agent', name: 'Architect', tier: 'judgment', domain: 'architecture' },
+  { id: 'aidlc-architecture-reviewer-agent', name: 'Architecture Reviewer', tier: 'balanced', domain: 'architecture-review' },
+  { id: 'aidlc-design-agent', name: 'Design Agent', tier: 'judgment', domain: 'design' },
+  { id: 'aidlc-developer-agent', name: 'Developer', tier: 'judgment', domain: 'development' },
+  { id: 'aidlc-quality-agent', name: 'Quality Agent', tier: 'judgment', domain: 'quality' },
+  { id: 'aidlc-devsecops-agent', name: 'DevSecOps', tier: 'judgment', domain: 'security' },
+  { id: 'aidlc-delivery-agent', name: 'Delivery Agent', tier: 'templated', domain: 'delivery' },
+  { id: 'aidlc-compliance-agent', name: 'Compliance', tier: 'judgment', domain: 'compliance' },
+  { id: 'aidlc-aws-platform-agent', name: 'AWS Platform', tier: 'judgment', domain: 'platform' },
+  { id: 'aidlc-pipeline-deploy-agent', name: 'Pipeline Deploy', tier: 'templated', domain: 'deployment' },
+  { id: 'aidlc-operations-agent', name: 'Operations', tier: 'templated', domain: 'operations' },
+  { id: 'aidlc-composer-agent', name: 'Composer', tier: 'judgment', domain: 'composition' },
+]
+
+function personaForStage(stageId) {
+  const s = STAGES.find(x => x.id === stageId)
+  const map = {
+    'workspace-scaffold': 'aidlc-orchestrator', 'workspace-detection': 'aidlc-orchestrator', 'state-init': 'aidlc-orchestrator',
+    'intent-capture': 'aidlc-product-agent', 'market-research': 'aidlc-product-agent', 'feasibility': 'aidlc-product-agent',
+    'scope-definition': 'aidlc-product-agent', 'team-formation': 'aidlc-product-agent', 'rough-mockups': 'aidlc-design-agent',
+    'approval-handoff': 'aidlc-product-lead-agent', 'reverse-engineering': 'aidlc-architect-agent',
+    'practices-discovery': 'aidlc-delivery-agent', 'requirements-analysis': 'aidlc-product-agent',
+    'user-stories': 'aidlc-product-agent', 'refined-mockups': 'aidlc-design-agent', 'domain-design': 'aidlc-architect-agent',
+    'units-generation': 'aidlc-architect-agent', 'contract-design': 'aidlc-architect-agent',
+    'delivery-planning': 'aidlc-delivery-agent', 'functional-design': 'aidlc-developer-agent',
+    'nfr-requirements': 'aidlc-devsecops-agent', 'nfr-design': 'aidlc-architect-agent',
+    'infrastructure-design': 'aidlc-aws-platform-agent', 'code-generation': 'aidlc-developer-agent',
+    'build-and-test': 'aidlc-quality-agent', 'ci-pipeline': 'aidlc-pipeline-deploy-agent',
+    'deployment-pipeline': 'aidlc-pipeline-deploy-agent', 'environment-provisioning': 'aidlc-aws-platform-agent',
+    'deployment-execution': 'aidlc-pipeline-deploy-agent', 'observability-setup': 'aidlc-operations-agent',
+    'incident-response': 'aidlc-operations-agent', 'performance-validation': 'aidlc-quality-agent',
+    'feedback-optimization': 'aidlc-operations-agent',
+  }
+  const personaId = (s && map[s.id]) || 'aidlc-product-agent'
+  return PERSONAS.find(p => p.id === personaId) || null
+}
+
+// ==== M4d: traceability sensor (official subset) ====
+
+function traceabilityCheck(jsonText) {
+  let obj = null
+  try { obj = JSON.parse(String(jsonText || '')) } catch (e) { return { pass: false, reason: 'invalid json', gaps: [], orphans: [], invalid: [], missing: [] } }
+  if (!obj || typeof obj !== 'object') return { pass: false, reason: 'not an object', gaps: [], orphans: [], invalid: [], missing: [] }
+  const upstream = Array.isArray(obj.upstream_ids) ? obj.upstream_ids : []
+  const coverage = Array.isArray(obj.coverage) ? obj.coverage : []
+  const reverse = Array.isArray(obj.reverse) ? obj.reverse : []
+  const VALID_STATUS = ['OK', 'GAP', 'ORPHAN', 'Deferred', 'N/A']
+  const gaps = [], orphans = [], invalid = [], missing = []
+  if (coverage.length === 0) return { pass: false, reason: 'no coverage entries', gaps, orphans, invalid, missing }
+  for (const entry of coverage) {
+    if (!entry || typeof entry.id !== 'string' || !entry.id) { invalid.push(String(entry && entry.id || '(missing id)')); continue }
+    if (!VALID_STATUS.includes(entry.status)) { invalid.push(`${entry.id}:${entry.status}`); continue }
+    if (entry.status === 'GAP' || entry.status === 'ORPHAN') gaps.push(entry.id)
+    if (entry.status === 'ORPHAN') orphans.push(entry.id)
+    if (!upstream.includes(entry.id) && entry.status !== 'ORPHAN' && entry.status !== 'N/A') missing.push(entry.id)
+  }
+  for (const id of upstream) {
+    if (!coverage.some(c => c.id === id)) orphans.push(id)
+  }
+  const pass = gaps.length === 0 && orphans.length === 0 && invalid.length === 0 && missing.length === 0
+  return { pass, reason: pass ? 'clean' : `${gaps.length} gaps, ${orphans.length} orphans, ${invalid.length} invalid, ${missing.length} missing`, gaps, orphans, invalid, missing }
+}
+
+// ==== M4e: reviewer freshness — REVIEW_COMPLETED after latest STAGE_STARTED ====
+
+function hasFreshReview(auditLines, stage) {
+  let started = null
+  let reviewed = null
+  for (const line of auditLines) {
+    let e = null
+    try { e = JSON.parse(line) } catch (err) { e = null }
+    if (e && e.eventType && e.timestamp) {
+      if (e.eventType === 'STAGE_STARTED' && e.stage === stage) started = e.timestamp
+      if (e.eventType === 'REVIEW_COMPLETED' && e.stage === stage) reviewed = e.timestamp
+      continue
+    }
+    const m = String(line).match(/^- (\d{2}:\d{2}:\d{2}) (\S+)/)
+    if (!m) continue
+    const stamp = `${new Date().toISOString().slice(0, 10)}T${m[1]}.000Z`
+    if (m[2] === 'STAGE_STARTED' && line.includes(stage)) started = stamp
+    if (m[2] === 'REVIEW_COMPLETED' && line.includes(stage)) reviewed = stamp
+  }
+  if (!reviewed) return false
+  if (!started) return true
+  return reviewed >= started
+}
+
+// ==== M4f: bolt stage selection — construction stages per bolt ====
+
+function boltStages(boltPlanText, boltNo) {
+  const text = String(boltPlanText || '')
+  // bolt-plan frontmatter or section: bolts: [{no, stages: [3.1,...]}]
+  const m = text.match(/bolt[s]?:?\s*\[?([\s\S]*?)\]?\s*(\n---|\n##|\n#|$)/)
+  const out = []
+  if (m) {
+    const seg = m[1]
+    const blocks = Array.from(seg.matchAll(/\{([^{}]*)\}/g)).map(b => b[1])
+    for (const b of blocks) {
+      const noM = b.match(/no:\s*(\d+)/)
+      const stagesM = b.match(/stages:\s*\[([^\]]*)\]/)
+      if (noM && stagesM && parseInt(noM[1], 10) === boltNo) {
+        out.push(...stagesM[1].split(',').map(s => s.trim()).filter(Boolean))
+      }
+    }
+  }
+  if (out.length === 0) {
+    // fallback: official default — construction stages 3.1-3.7 round-robin by bolt
+    const construction = STAGES.filter(s => s.phase === 'construction').map(s => s.number)
+    const idx = (boltNo - 1) % Math.max(construction.length, 1)
+    out.push(construction[idx])
+  }
+  return out.map(n => { const s = STAGES.find(x => x.number === n); return s ? s.id : n })
+}
 // ==== stateEngine end ====
+
+
 
     const stageOf = (slug) => { const s = STAGES.find(x => x.id === slug); return s ? s.phase : '' }
 
@@ -956,7 +1195,14 @@ function worktreeEvent(action) {
       // M2b: materialize the execution-truth mirror
       const st0 = await readState(cwd)
       await fs.writeText(await fs.resolve(`${rec}/runtime-graph.json`, { cwd }), JSON.stringify(runtimeGraph(st0.parsed), null, 2) + '\n')
-      return `CREATED: aidlc-state.md (projectType=${projectType}). Workflow Running at Initialization 0.1 workspace-scaffold.`
+      // M4a: append the intent row to the space registry (official intents.json)
+      const regFile = intentsRegistryPath(space)
+      const regTarget = await fs.resolve(regFile, { cwd })
+      const regInfo = await fs.stat(regTarget)
+      const regList = regInfo ? parseIntentsRegistry(await fs.readText(regTarget)) : []
+      const app = appendIntentEntry(regList, { slug: slugify(label), scope: scope || 'mvp', label })
+      await fs.writeText(regTarget, JSON.stringify(app.list, null, 2) + '\n')
+      return `CREATED: aidlc-state.md (projectType=${projectType}) + registry row ${app.entry.dirName} (${app.entry.uuid}). Workflow Running at Initialization 0.1 workspace-scaffold.`
     }
 
     async function gateCheckText(cwd, phase) {
@@ -1084,7 +1330,7 @@ function worktreeEvent(action) {
       }))
 
     harness.registerTool(ctx, tool('aidlc_commit',
-      'Commit one stage outcome (report side): awaiting-approval | completed | rejected | revised | skipped. Audit-first: emits the official taxonomy events, then updates aidlc-state.md atomically.',
+      'Commit one stage outcome (report side): awaiting-approval | completed | rejected | revised | skipped. Audit-first: emits the official taxonomy events, then updates aidlc-state.md atomically. Gated stages require a HUMAN_TURN since the gate opened; reviewed stages (REVIEW_REQUESTED present) require a fresh REVIEW_COMPLETED after the latest STAGE_STARTED.',
       { stage: { type: 'string', required: true }, result: { type: 'string', required: true }, reason: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
         const cwd = args.cwd || '.'
@@ -1094,6 +1340,12 @@ function worktreeEvent(action) {
           const auditLines = await readAuditLines(cwd)
           if (!hasHumanTurnSince(auditLines, args.stage)) {
             return `BLOCKED: no HUMAN_TURN recorded since ${args.stage} gate opened — record the human decision with aidlc_human_turn first (anti-autopilot).`
+          }
+          const requested = auditLines.some(l => {
+            try { const e = JSON.parse(l); return e.eventType === 'REVIEW_REQUESTED' && e.stage === args.stage } catch (err) { return false }
+          })
+          if (requested && !hasFreshReview(auditLines, args.stage)) {
+            return `BLOCKED: ${args.stage} was review-requested but has no REVIEW_COMPLETED after the latest STAGE_STARTED — complete a review round first (freshness guard).`
           }
         }
         const out = reportTransition(st.text, st.parsed, { stage: args.stage, result: args.result, reason: args.reason })
@@ -1126,7 +1378,7 @@ function worktreeEvent(action) {
       }))
 
     harness.registerTool(ctx, tool('aidlc_sensor',
-      'Run a deterministic sensor on a produced artifact. required-sections: >=2 H2 headings; unit-of-work-dependency also needs a fenced yaml units: edge block.',
+      'Run a deterministic sensor on a produced artifact. required-sections: >=2 H2 headings; unit-of-work-dependency needs a fenced yaml units: edge block; traceability.json runs the traceability sensor (coverage/upstream/status/ID check).',
       { artifact: { type: 'string', required: true }, path: { type: 'string', required: true }, cwd: { type: 'string' } },
       async (args) => {
         const cwd = args.cwd || '.'
@@ -1134,7 +1386,13 @@ function worktreeEvent(action) {
         const info = await fs.stat(target)
         if (!info) return 'NO_ARTIFACT'
         const text = await fs.readText(target)
-        await appendAudit(cwd, 'SENSOR_FIRED', { artifact: args.artifact, sensor: 'required-sections' })
+        const sensor = args.artifact === 'traceability.json' ? 'traceability' : 'required-sections'
+        await appendAudit(cwd, 'SENSOR_FIRED', { artifact: args.artifact, sensor })
+        if (sensor === 'traceability') {
+          const r = traceabilityCheck(text)
+          await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, reason: r.reason })
+          return r.pass ? `SENSOR_PASSED: ${args.artifact} (${r.reason})` : `SENSOR_FAILED: ${args.artifact} (${r.reason})${r.gaps.length ? ` gaps=[${r.gaps.join(',')}]` : ''}${r.orphans.length ? ` orphans=[${r.orphans.join(',')}]` : ''}`
+        }
         const r = requiredSectionsCheck(text, args.artifact)
         await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor: 'required-sections', h2_count: r.h2_count, edge_block: r.edge_block })
         return r.pass ? `SENSOR_PASSED: ${args.artifact} (h2=${r.h2_count}, edge=${r.edge_block})` : `SENSOR_FAILED: ${args.artifact} (h2=${r.h2_count}, edge=${r.edge_block})`
@@ -1158,8 +1416,8 @@ function worktreeEvent(action) {
       }))
 
     harness.registerTool(ctx, tool('aidlc_bolt',
-      'Bolt model control: start/complete/fail a Bolt, or set Construction Autonomy Mode (unset|autonomous|gated).',
-      { action: { type: 'string', required: true }, bolt: { type: 'string' }, mode: { type: 'string' }, cwd: { type: 'string' } },
+      'Bolt model control: start/complete/fail a Bolt, set Construction Autonomy Mode (unset|autonomous|gated), or stage-selection <bolt-no> (construction stages for that bolt from bolt-plan).',
+      { action: { type: 'string', required: true }, bolt: { type: 'string' }, mode: { type: 'string' }, boltPlan: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
         const cwd = args.cwd || '.'
         const st = await readState(cwd)
@@ -1171,9 +1429,16 @@ function worktreeEvent(action) {
           await writeState(cwd, applyPatch(st.text, st.parsed, patch))
           return `AUTONOMY_MODE_SET: ${args.mode}`
         }
+        if (args.action === 'stage-selection') {
+          const no = parseInt(args.bolt || '1', 10)
+          const plan = args.boltPlan || ''
+          const stages = boltStages(plan, no)
+          await appendAudit(cwd, 'BOLT_STARTED', { bolt: `bolt-${no}`, stage_selection: stages.join(',') })
+          return `BOLT_${no} STAGES: ${stages.join(', ')}`
+        }
         const bolt = args.bolt || 'bolt-1'
         const ev = args.action === 'start' ? 'BOLT_STARTED' : args.action === 'complete' ? 'BOLT_COMPLETED' : args.action === 'fail' ? 'BOLT_FAILED' : null
-        if (!ev) return `unknown action ${args.action} (start|complete|fail|set-autonomy)`
+        if (!ev) return `unknown action ${args.action} (start|complete|fail|set-autonomy|stage-selection)`
         await appendAudit(cwd, ev, { bolt })
         return `${ev}: ${bolt}`
       }))
@@ -1387,7 +1652,7 @@ function worktreeEvent(action) {
       }))
 
     harness.registerTool(ctx, tool('aidlc_review',
-      'Reviewer mechanism: request (REVIEW_REQUESTED) or complete (REVIEW_COMPLETED, verdict approved|changes, 2-round cap → REVIEW_FREEZE_BLOCKED) with receipt written to <record>/<phase>/<stage>-review.md.',
+      'Reviewer mechanism: request (REVIEW_REQUESTED) or complete (REVIEW_COMPLETED, verdict approved|changes, 2-round cap → REVIEW_FREEZE_BLOCKED) with receipt written to <record>/<phase>/<stage>-review.md. Freshness of the receipt is enforced at stage completion (aidlc_commit), not here.',
       { action: { type: 'string', required: true }, stage: { type: 'string', required: true }, verdict: { type: 'string' }, notes: { type: 'string' }, round: { type: 'number' }, cwd: { type: 'string' } },
       async (args) => {
         const cwd = args.cwd || '.'
@@ -1442,7 +1707,78 @@ function worktreeEvent(action) {
         return out
       }))
 
-    // ── slash commands (human UI) ─────────────────────────────────────────────
+    // ── M4 tools: intents registry, graph compile, tiers, traceability, freshness ──
+
+    harness.registerTool(ctx, tool('aidlc_intents',
+      'Intent registry (official aidlc/spaces/<space>/intents.json): list | json | check — UUIDv7 rows {uuid, slug, dirName, scope, repos, status}.',
+      { action: { type: 'string' }, space: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const space = args.space || 'dev'
+        const file = intentsRegistryPath(space)
+        const target = await fs.resolve(file, { cwd })
+        const info = await fs.stat(target)
+        const list = info ? parseIntentsRegistry(await fs.readText(target)) : []
+        if (args.action === 'json') return JSON.stringify(list)
+        if (args.action === 'check') {
+          const bad = list.filter(e => !e.uuid || !/^[0-9a-f]{8}-[0-9a-f]{4}-7/.test(e.uuid) || !e.slug || !e.dirName)
+          return bad.length ? `REGISTRY_ISSUES: ${bad.length} malformed rows` : `REGISTRY_OK: ${list.length} intents`
+        }
+        const st = await readState(cwd)
+        const active = st ? st.parsed.fields['Intent Label'] : null
+        const lines = list.map(e => `${e.dirName} ${e.status === 'running' ? '*' : ' '} ${e.slug} (${e.scope})`)
+        return `Intents in space "${space}":\n${lines.join('\n') || '(none)'}${active ? `\nActive: ${active}` : ''}`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_graph',
+      'Stage frontmatter compiler (Variant A3 lite): compile (parse vendored stage mds -> graph) or validate (drift vs static STAGES/ARTIFACT_REGISTRY).',
+      { action: { type: 'string', required: true }, stageDir: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const dir = args.stageDir || 'aidlc/stages'
+        const root = await fs.resolve(dir, { cwd })
+        let entries = []
+        try { entries = await fs.listDir(root) } catch (e) { return `NO_DIR: ${dir}` }
+        const frontmatters = {}
+        for (const phase of ['initialization', 'ideation', 'inception', 'construction', 'operation']) {
+          try {
+            const phaseDir = await fs.resolve(`${dir}/${phase}`, { cwd })
+            const phaseEntries = await fs.listDir(phaseDir)
+            for (const e of phaseEntries.filter(x => x.type === 'file' && x.name.endsWith('.md'))) {
+              const slug = e.name.replace(/\.md$/, '')
+              const text = await fs.readText(e.target)
+              const fm = parseStageFrontmatter(text)
+              if (fm && fm.slug === slug) frontmatters[slug] = fm
+            }
+          } catch (err) { /* phase dir absent */ }
+        }
+        if (args.action === 'compile') {
+          const graph = compileStageGraph(frontmatters)
+          return JSON.stringify(graph, null, 2)
+        }
+        if (args.action === 'validate') {
+          const graph = compileStageGraph(frontmatters)
+          const r = validateGraphAgainstStatic(graph)
+          return r.ok ? `GRAPH_OK: ${graph.length} stages aligned with static tables` : `GRAPH_DRIFT (${r.issues.length}):\n- ${r.issues.join('\n- ')}`
+        }
+        return `unknown action ${args.action} (compile|validate)`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_tiers',
+      'Persona tier map (official frontmatter): judgment/balanced/templated -> personas; optionally the lead persona for a stage (model routing hint).',
+      { stage: { type: 'string' } },
+      async (args) => {
+        if (args.stage) {
+          const p = personaForStage(args.stage)
+          return p ? `${args.stage} -> ${p.id} (${p.name}, tier=${p.tier}, domain=${p.domain})` : `unknown stage ${args.stage}`
+        }
+        const byTier = {}
+        for (const p of PERSONAS) {
+          byTier[p.tier] = byTier[p.tier] || []
+          byTier[p.tier].push(p.id)
+        }
+        return Object.entries(byTier).map(([tier, ids]) => `${tier}: ${ids.join(', ')}`).join('\n')
+      }))
 
     const commands = ctx.get('commands')
     if (commands !== undefined) {
@@ -1473,10 +1809,10 @@ function worktreeEvent(action) {
         })
       }
 
-      register('aidlc', 'AIDLC workflow control: report, status, route, commit, next, gate, intent, park, resume, jump, doctor, version, usage, review, swarm, worktree, scope.', 'report | status [stage] | route | commit <stage> <result> [reason] | next <stage> | gate <phase> | scope <text> | intent <space> <label> [scope] | park [reason] | resume | jump <resolve|execute> <stage> [direction] | doctor | version | usage [stage] | review <request|complete> <stage> [verdict] [round] | swarm <prepare|check|finalize> ... | worktree <list|status|create|merge|discard> [name]', async (cwd, raw) => {
+      register('aidlc', 'AIDLC workflow control: report, status, route, commit, next, gate, intent, park, resume, jump, doctor, version, usage, review, swarm, worktree, scope, intents, tiers.', 'report | status [stage] | route | commit <stage> <result> [reason] | next <stage> | gate <phase> | scope <text> | intent <space> <label> [scope] | park [reason] | resume | jump <resolve|execute> <stage> [direction] | doctor | version | usage [stage] | review <request|complete> <stage> [verdict] [round] | swarm <prepare|check|finalize> ... | worktree <list|status|create|merge|discard> [name] | intents [space] | tiers [stage]', async (cwd, raw) => {
         const args = raw.trim().split(/\s+/).filter(Boolean)
         const sub = (args[0] || 'report').toLowerCase()
-        const usage = 'usage: /aidlc report | status [stage] | route | commit <stage> <result> [reason] | next <stage> | gate <phase> | scope <text> | intent <space> <label> [scope] | park [reason] | resume | jump <resolve|execute> <stage> [direction] | doctor | version | usage [stage] | review <request|complete> <stage> [verdict] [round] | swarm <prepare|check|finalize> ... | worktree <list|status|create|merge|discard> [name]'
+        const usage = 'usage: /aidlc report | status [stage] | route | commit <stage> <result> [reason] | next <stage> | gate <phase> | scope <text> | intent <space> <label> [scope] | park [reason] | resume | jump <resolve|execute> <stage> [direction] | doctor | version | usage [stage] | review <request|complete> <stage> [verdict] [round] | swarm <prepare|check|finalize> ... | worktree <list|status|create|merge|discard> [name] | intents [space] | tiers [stage]'
         if (sub === 'report') return reportText(cwd)
         if (sub === 'status') return stageStatusText(cwd, args[1])
         if (sub === 'route') {
@@ -1588,6 +1924,29 @@ function worktreeEvent(action) {
           let out = `COMMAND: ${cmd}`
           if (ev) { await appendAudit(cwd, ev, { action: args[1] }); out += `\nAUDIT: ${ev}` }
           return out
+        }
+        if (sub === 'intents') {
+          const space = args[1] || 'dev'
+          const file = intentsRegistryPath(space)
+          const target = await fs.resolve(file, { cwd })
+          const info = await fs.stat(target)
+          const list = info ? parseIntentsRegistry(await fs.readText(target)) : []
+          const st = await readState(cwd)
+          const active = st ? st.parsed.fields['Intent Label'] : null
+          const lines = list.map(e => `${e.dirName} ${e.status === 'running' ? '*' : ' '} ${e.slug} (${e.scope})`)
+          return `Intents in space "${space}":\n${lines.join('\n') || '(none)'}${active ? `\nActive: ${active}` : ''}`
+        }
+        if (sub === 'tiers') {
+          if (args[1]) {
+            const p = personaForStage(args[1])
+            return p ? `${args[1]} -> ${p.id} (${p.name}, tier=${p.tier})` : `unknown stage ${args[1]}`
+          }
+          const byTier = {}
+          for (const p of PERSONAS) {
+            byTier[p.tier] = byTier[p.tier] || []
+            byTier[p.tier].push(p.id)
+          }
+          return Object.entries(byTier).map(([tier, ids]) => `${tier}: ${ids.join(', ')}`).join('\n')
         }
         return `unknown subcommand "${sub}". ${usage}`
       })
