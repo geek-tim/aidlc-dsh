@@ -39,6 +39,8 @@ Use the aidlc_* tools when present. Degradation mode without them: maintain the 
 
 Engine loop (M1): `aidlc_route` emits ONE typed directive (run-stage/ask/print/complete/parked) — act on it, then commit with `aidlc_commit` (awaiting-approval|completed|rejected|revised|skipped). Gated stages REQUIRE `aidlc_human_turn` (a real human decision) before approve/reject. `aidlc_questions` collect/answer/approve drives the question flow. `aidlc_scope_detect` maps intent keywords to one of the 9 scopes (enterprise/feature/mvp/poc/bugfix/refactor/infra/security-patch/workshop). Audit events follow the official 82-event taxonomy (JSON lines in `<record>/audit/`).
 
+Artifacts & sensors (M2): write every stage produce through `aidlc_artifact` (action=create|update, stage, artifact, text) — it validates the artifact against the stage's declared registry and emits ARTIFACT_CREATED/UPDATED. Artifact paths follow `<record>/<phase>/<artifact>`. Verify produces with `aidlc_sensor` (artifact, path): the required-sections sensor needs >=2 H2 headings; `unit-of-work-dependency` additionally needs a fenced `units:` yaml block whose edge graph must be acyclic (SENSOR_PASSED h2=N edge=ok). `aidlc_learnings` appends confirmed learnings to `<space>/memory/project.md` (RULE_LEARNED). `aidlc_bolt` controls Bolts (start/complete/fail) and the Construction Autonomy Mode (set-autonomy unset|autonomous|gated). Every stage also has a runner: `/aidlc-<stage-id>` prints the typed directive + stage info (number/phase/gate/mode/produces); `/aidlc` is the control hub (report/status/route/commit/next/gate/scope/intent).
+
 ## Stage execution modes
 
 - inline: conductor runs it in-conversation (collect questions → produce artifacts → 2-option completion → wait).

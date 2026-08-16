@@ -33,11 +33,13 @@
 | audit-first 原子性 | ✅ 强制 | ✅ 强制（appendAudit 失败则不改状态） | ✅ |
 | HUMAN_TURN 防自动批准 | record-human-turn hook | ✅ `aidlc_human_turn` 工具 + `aidlc_commit` 门禁校验（gate 打开后必须有 HUMAN_TURN） | ✅ |
 
-## 3. 记录目录（aidlc/spaces/.../intents/）— 部分对齐 ⚠️
+## 3. 记录目录（aidlc/spaces/.../intents/）— 已对齐（M2 落地）✅
 
 - 路径结构 `<workspace>/aidlc/spaces/<space>/intents/<YYMMDD>-<label>/` ✅ 一致。
-- 阶段产物目录 `<record>/<phase>/` ✅（v1 使用）。
-- 产物文件名：门禁产物 `traceability.json` / `requirements` / `unit-of-work` / `bolt-plan` / `test-results` / `quality-report` / `intent-statement` / `scope-document` / `initiative-brief` — v1 curated 子集，与官方 artifact vocabulary（`docs/reference/16-artifact-vocabulary.md`）的映射需在 v2 阶段逐一核对（官方部分产物为目录或带扩展名的文件）。
+- 阶段产物目录 `<record>/<phase>/` ✅（M2 `aidlc_artifact` 强制）。
+- 产物名：M2 落地 ARTIFACT_REGISTRY（33 阶段 → 官方 artifact vocabulary 全量映射，含门禁产物 `traceability.json` / `requirements` / `unit-of-work` / `bolt-plan` / `test-results` / `quality-report` / `intent-statement` / `scope-document` / `initiative-brief` 及阶段专属产物如 `unit-of-work-dependency` / `code-generation-plan` 等）。`aidlc_artifact` 校验产物是否属于该阶段的声明注册表，非法产物拒绝写入。
+- 运行时图：`<record>/runtime-graph.json` 每次 `aidlc_commit` 后原子重写（workflow_id / scope / started_at / status / 33 阶段 mark），与官方 runtime-graph 语义一致。
+- memory/knowledge：创建时初始化 `<space>/memory/README.md`（5 层规则）与 `<space>/knowledge/README.md`（Tier 2）；`aidlc_learnings` 追加 `<space>/memory/project.md`（RULE_LEARNED）。
 
 ## 4. 明确偏差记录
 
@@ -48,7 +50,9 @@
 5. **门禁实现**：v1 只做产物存在性检查；官方 gate 还做 traceability 链接完整性、孤儿产物、一致性检查（sensors）。v2 对齐方案：实现 traceability sensor 精简版（requirements→story→unit→code 映射校验）。
 6. **状态版本守卫**：⚠️ 未实现；`classifyStateVersion` 语义（拒绝 pre-v8/future）列入 M3。
 7. **阶段状态流转**：✅ M1b 边界时发射 PHASE_STARTED（跨入）；PHASE_COMPLETED（跨出）列入 M3。
-8. **产物名**：`requirements` / `unit-of-work` / `bolt-plan` 等 v1 用无扩展名文件；官方产物清单见 artifact vocabulary，部分为 `*.md`。v2 逐个核对。
+8. **产物名**：✅ M2 落地——ARTIFACT_REGISTRY 按官方 artifact vocabulary 全量映射；门禁产物沿用官方无扩展名文件名。
+9. **sensor**：✅ M2 落地 required-sections（≥2 H2）+ unit-of-work-dependency 边图校验（无环）；traceability sensor 精简版列入 M3。
+10. **Bolt 模型**：✅ M2 落地 `aidlc_bolt`（start/complete/fail + set-autonomy）；Construction 阶段按 Bolt 执行的 stage 选择（3.1-3.7 每 Bolt 重跑）列入 M3。
 
 ## 5. 升级路径
 
