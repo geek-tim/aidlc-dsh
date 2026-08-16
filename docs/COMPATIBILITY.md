@@ -23,14 +23,15 @@
 
 三态机字段语义一致：workflow Running/Completed；phase Pending/Active/Verified/Skipped；stage `[-]` working / `[?]` awaiting / `[R]` revising / `[x]` complete / `[S]` skipped。
 
-## 2. 审计（audit/）— 部分对齐 ⚠️
+## 2. 审计（audit/）— 已对齐（M1a 落地）✅
 
-| 项 | 官方 | v1 DSH | 状态 |
+| 项 | 官方 | DSH v1+M1 | 状态 |
 |---|---|---|---|
-| 事件命名 | 82 个事件的严格分类学（WORKFLOW_STARTED / PHASE_STARTED / PHASE_COMPLETED / PHASE_VERIFIED / STAGE_STARTED / STAGE_COMPLETED / STAGE_SKIPPED …，见 `aidlc-shared/audit-format.md`） | 使用官方事件名子集：WORKFLOW_STARTED、STAGE_STARTED、STAGE_COMPLETED、PHASE_VERIFIED + 自由文本 SKIP 记录 | ⚠️ 事件名已对齐；自由文本 SKIP 未用 STAGE_SKIPPED 事件 |
-| 分片命名 | `<record>/audit/<host>-<clone>.md`（按克隆分片，位于 intent 记录目录内） | `<workspace>/audit/YYYY-MM-DD.md`（按日分片，工作区根） | ⚠️ 偏差 2 |
-| 条目形态 | JSON 条目（eventType + 必填字段，工具原子发射，audit-first） | 行式 `- HH:MM:SS <EVENT> <text>` | ⚠️ 偏差 3 |
+| 事件命名 | 82 个事件的严格分类学（见 `aidlc-shared/audit-format.md`） | ✅ 事件表 EVENTS（82 个官方名全量收录）；流程发射子集：WORKFLOW_STARTED/COMPLETED、PHASE_STARTED/VERIFIED、STAGE_STARTED/AWAITING_APPROVAL/REVISING/COMPLETED/SKIPPED、GATE_APPROVED/REJECTED、HUMAN_TURN、QUESTION_ANSWERED、DECISION_RECORDED | ✅ |
+| 分片命名 | `<record>/audit/<host>-<clone>.md`（按克隆分片，位于 intent 记录目录内） | ✅ 同布局（host=`dsh`，clone=sessionId） | ✅ |
+| 条目形态 | JSON 条目（eventType + 必填字段，工具原子发射，audit-first） | ✅ `{"eventType":...,"timestamp":...,...}` JSON 行，audit-first 原子性 | ✅ |
 | audit-first 原子性 | ✅ 强制 | ✅ 强制（appendAudit 失败则不改状态） | ✅ |
+| HUMAN_TURN 防自动批准 | record-human-turn hook | ✅ `aidlc_human_turn` 工具 + `aidlc_commit` 门禁校验（gate 打开后必须有 HUMAN_TURN） | ✅ |
 
 ## 3. 记录目录（aidlc/spaces/.../intents/）— 部分对齐 ⚠️
 
@@ -41,12 +42,12 @@
 ## 4. 明确偏差记录
 
 1. **v1 扩展字段**：`## Runtime State` 增加 `Active Space` / `Intent Label`（官方不写这两个字段；官方从记录目录推断）。DSH 工具用它们定位记录目录。若与官方工具混用，官方会忽略这两个字段——无冲突，但官方不会维护它们。
-2. **审计分片位置/命名**：v1 用 `<workspace>/audit/YYYY-MM-DD.md`；官方用 `<record>/audit/<host>-<clone>.md`。v2 对齐方案：改为按 intent 记录目录分片，分片名 `<host>-<clone>`（DSH 会话 id 作 clone）。
-3. **审计条目形态**：v1 行式文本；官方 JSON 条目（AuditEntryInput）。v2 对齐方案：改 JSON 行（`{"eventType":"...","timestamp":"...","..."}`）并实现 82 事件子集的必填字段校验。
-4. **STAGE_SKIPPED 事件**：v1 跳过由 conductor 自由文本记录；官方有 STAGE_SKIPPED 事件 + `aidlc-state skip`。v2 对齐方案：`aidlc_skip` 工具（audit-first 发射 STAGE_SKIPPED + 标 [S]）。
+2. **审计分片位置/命名**：✅ M1a 已对齐 `<record>/audit/<host>-<clone>.md`（host=dsh，clone=sessionId）。
+3. **审计条目形态**：✅ M1a 已对齐 JSON 行（eventType + timestamp + fields）。
+4. **STAGE_SKIPPED 事件**：✅ M1b `aidlc_commit --result skipped` 发射 STAGE_SKIPPED + 标 [S]（audit-first）。
 5. **门禁实现**：v1 只做产物存在性检查；官方 gate 还做 traceability 链接完整性、孤儿产物、一致性检查（sensors）。v2 对齐方案：实现 traceability sensor 精简版（requirements→story→unit→code 映射校验）。
-6. **状态版本守卫**：v1 不校验 State Version；官方 `classifyStateVersion` 拒绝 pre-v8/future。v2 对齐方案：`aidlc_report`/`aidlc_next` 读状态时校验版本。
-7. **阶段状态流转**：v1 的 phase 只在 gate 通过后置 Verified；官方还有 PHASE_COMPLETED/PHASE_STARTED 事件。v2 对齐方案：边界时发射 PHASE_STARTED（跨入）/PHASE_COMPLETED（跨出）事件。
+6. **状态版本守卫**：⚠️ 未实现；`classifyStateVersion` 语义（拒绝 pre-v8/future）列入 M3。
+7. **阶段状态流转**：✅ M1b 边界时发射 PHASE_STARTED（跨入）；PHASE_COMPLETED（跨出）列入 M3。
 8. **产物名**：`requirements` / `unit-of-work` / `bolt-plan` 等 v1 用无扩展名文件；官方产物清单见 artifact vocabulary，部分为 `*.md`。v2 逐个核对。
 
 ## 5. 升级路径

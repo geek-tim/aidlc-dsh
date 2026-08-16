@@ -37,6 +37,8 @@ ALWAYS stages: 0.1, 0.2, 0.3, 1.1, 1.4, 1.7, 2.3, 2.7, 2.9, 3.5, 3.6. Everything
 
 Use the aidlc_* tools when present. Degradation mode without them: maintain the same files with bash/fs, same format, same discipline. Never skip the audit or the gates either way.
 
+Engine loop (M1): `aidlc_route` emits ONE typed directive (run-stage/ask/print/complete/parked) — act on it, then commit with `aidlc_commit` (awaiting-approval|completed|rejected|revised|skipped). Gated stages REQUIRE `aidlc_human_turn` (a real human decision) before approve/reject. `aidlc_questions` collect/answer/approve drives the question flow. `aidlc_scope_detect` maps intent keywords to one of the 9 scopes (enterprise/feature/mvp/poc/bugfix/refactor/infra/security-patch/workshop). Audit events follow the official 82-event taxonomy (JSON lines in `<record>/audit/`).
+
 ## Stage execution modes
 
 - inline: conductor runs it in-conversation (collect questions → produce artifacts → 2-option completion → wait).

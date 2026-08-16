@@ -1,0 +1,31 @@
+# Intent Statement — Bolt 3: 完整生命值系统 + 多关卡系统
+
+## 背景
+坦克射击小游戏（纯 Canvas + 原生 JS ES Modules，零第三方依赖，无构建工具）。
+- Bolt 1（已完成）：行走骨架 —— engine.js（rAF + 固定时间步 1/60s，状态机 START→PLAYING）、input.js（WASD/方向键、空格/左键、鼠标瞄准）、player.js（移动 120px/s、炮塔跟鼠标、射击冷却 0.3s、hp/maxHp=3）、renderer.js（背景/坦克/HUD/开始界面）、main.js 装配。
+- Bolt 2（已完成）：敌军 + 计分 —— enemy.js（chase/patrol AI、射击、score=100）、projectile.js（owner='player'|'enemy'，400px/s）、physics.js（aabbOverlap/clampEntity/pointOutsideBounds）、world.js（敌军生成在战场上方、玩家炮弹命中敌军→score+=100、敌军炮弹命中玩家→hp-=1）。
+
+## Bolt 3 目标
+1. **完整生命值系统**：受击 HP-1 + 1s 无敌帧（受击闪烁提示）；HP 归零 → GAME_OVER 状态（覆盖层显示最终得分）；Enter 重开当前关卡（**分数保留**）；Esc 返回 START。
+2. **多关卡系统（2-3 关）**：新增 `src/levels.js` 关卡配置数组；World/GameEngine 加载关卡配置；清空当前关敌军 → LEVEL_COMPLETE（"过关！"横幅 1.5s）→ 自动进入下一关（重生玩家/敌军，保留分数）；全部通关 → WIN 状态（Enter 回 START）；HUD 显示当前关卡编号。
+3. **状态机扩展**：START → PLAYING → LEVEL_COMPLETE（过渡）→ PLAYING(下一关) / GAME_OVER → START；通关 → WIN → START。状态切换逻辑放 GameEngine，World 负责关卡数据加载与重置。
+
+## 关卡配置
+- Level 1: enemies=3, enemySpeed=40, enemyFireInterval=1.2
+- Level 2: enemies=5, enemySpeed=55, enemyFireInterval=0.9
+- Level 3（可选）: enemies=7, enemySpeed=70, enemyFireInterval=0.7
+
+## 约束
+- 纯 Canvas + 原生 JS ES Modules，零依赖，无构建工具。
+- 固定时间步沿用现有模式。
+- `node --check` 全部 JS 文件必须通过。
+- 保持纯逻辑与渲染分离（逻辑层不接触 Canvas）。
+
+## 验收标准
+- HP 归零 → GAME_OVER 覆盖层显示最终得分；Enter 重开当前关（分数保留）；Esc 回主菜单。
+- 清空当前关敌军 → 过关横幅 → 下一关（难度递增，敌更多更快）；HUD 关卡号更新。
+- 全部通关 → WIN 覆盖层；Enter 回 START。
+- 受击有 1s 无敌帧（不连续扣血）。
+
+## 交付物
+- 修改/新增源码文件；临时 `smoke-test.mjs` 无头断言（HP 归零触发 GAME_OVER、无敌帧期间不扣血、过关推进、通关 WIN、关卡难度配置生效），跑完删除。

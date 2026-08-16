@@ -1,0 +1,48 @@
+# Unit of Work — Bolt 3
+
+## 单元清单（增量修改，全部 ES Modules）
+
+### U1 新增 `src/levels.js`
+- 导出 `LEVELS`：数组，每项 `{ enemyCount, enemySpeed, enemyFireInterval }`。
+  - L1: {3, 40, 1.2}；L2: {5, 55, 0.9}；L3: {7, 70, 0.7}。
+- 导出 `LEVELS.length` 供 HUD/状态机使用（或由调用方读 LEVELS.length）。
+
+### U2 修改 `src/player.js`
+- 新增 `this.invincibleTime = 0`（无敌剩余秒数）。
+- 新增方法 `takeDamage()`：若 invincibleTime>0 返回 false（不扣血）；否则 hp-1、invincibleTime=1.0、返回 true。
+- `update()` 内 `invincibleTime = Math.max(0, invincibleTime - dt)`。
+- 新增 getter `isInvincible()` 供渲染闪烁。
+
+### U3 修改 `src/world.js`
+- 构造：`new World(width, height, options)` 保持兼容；默认 levelIndex=0、levelCount=LEVELS.length；构造不再立即生成敌军（改由 engine 加载关卡）→ 或保留 options 生成（兼容 Bolt 2 用法）。**决定：构造只建 Player；新增 `loadLevel(index)` 统一入口；保留 options 仅作初始关卡配置（enemyCount 等）供 loadLevel 默认使用。**
+- 新增字段 `levelIndex`、`levelCount`、`currentLevel`（关卡配置对象）。
+- 新增 `loadLevel(index)`：读取 LEVELS[index]（含越界保护）；重置 player（hp=maxHp、invincibleTime=0、坐标回中心、fireCooldown=0）；清空 projectiles；按关卡配置生成敌军（spawnEnemies(count, config)）。
+- `update(dt, input)` 返回 `{ gameOver: boolean, levelCleared: boolean }`：
+  - 敌军炮弹命中玩家：`player.takeDamage()`；若返回 true 且 hp===0 → gameOver=true。
+  - 炮弹推进与碰撞结束后：若 enemies.length===0 且 !gameOver → levelCleared=true。
+- 新增 `resetPlayer()`（内部）：HP 回满、无敌清零、位置回中心。
+
+### U4 修改 `src/engine.js`
+- `GameState` 增加 `LEVEL_COMPLETE`、`GAME_OVER`、`WIN`。
+- 新增字段 `levelIndex=0`、`levelCompleteTimer=0`。
+- START 状态：Enter → 调 `world.loadLevel(0)` → PLAYING。
+- PLAYING：`const events = world.update(...)`；若 events.gameOver → GAME_OVER；若 events.levelCleared → levelIndex===world.levelCount-1 ? WIN : (LEVEL_COMPLETE + levelCompleteTimer=1.5)。
+- LEVEL_COMPLETE：levelCompleteTimer -= dt；≤0 → levelIndex+1、world.loadLevel(levelIndex)、PLAYING（分数保留）。
+- GAME_OVER：Enter → world.loadLevel(levelIndex)（保留分数）、PLAYING；Esc → START。
+- WIN：Enter → START。
+- 渲染仍每帧一次。
+
+### U5 修改 `src/renderer.js`
+- HUD：增加关卡号「关卡 N/M」（左上，分数上方或右侧）。
+- PLAYING/LEVEL_COMPLETE 绘制世界 + HUD；LEVEL_COMPLETE 额外绘制「过关！」横幅。
+- GAME_OVER/WIN：绘制世界（暗化）+ 覆盖层（最终得分、操作提示）。
+- 玩家无敌时闪烁（globalAlpha 交替）。
+
+### U6 修改 `src/input.js`
+- GAME_KEYS 增加 `'Escape'`（Esc 回主菜单需 preventDefault）。
+
+### U7 临时 `smoke-test.mjs`（跑完删除）
+- 无头断言：HP 归零触发 GAME_OVER；无敌帧期间不扣血；过关推进（LEVEL_COMPLETE→下一关）；通关 WIN；关卡难度配置生效（LEVELS 数值断言 + 加载后 enemies 数量/速度/射速）。
+
+## 依赖顺序
+U1 → U2 → U3 → U4 → U5 → U6 → U7（U7 依赖其余全部）。
