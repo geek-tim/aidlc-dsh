@@ -48,14 +48,19 @@
 3. **审计条目形态**：✅ M1a 已对齐 JSON 行（eventType + timestamp + fields）。
 4. **STAGE_SKIPPED 事件**：✅ M1b `aidlc_commit --result skipped` 发射 STAGE_SKIPPED + 标 [S]（audit-first）。
 5. **门禁实现**：v1 只做产物存在性检查；官方 gate 还做 traceability 链接完整性、孤儿产物、一致性检查（sensors）。v2 对齐方案：实现 traceability sensor 精简版（requirements→story→unit→code 映射校验）。
-6. **状态版本守卫**：⚠️ 未实现；`classifyStateVersion` 语义（拒绝 pre-v8/future）列入 M3。
-7. **阶段状态流转**：✅ M1b 边界时发射 PHASE_STARTED（跨入）；PHASE_COMPLETED（跨出）列入 M3。
+6. **状态版本守卫**：✅ M3 落地 `classifyStateVersion`——pre-v8/future 拒绝推进；`aidlc_doctor` 报告版本种类（v8/pre-v8/future/missing）。
+7. **阶段状态流转**：✅ M3 落地——`aidlc_jump` 跨相位时发射 PHASE_COMPLETED（forward 源相位）+ PHASE_VERIFIED + PHASE_STARTED（目标相位），与官方 jump 一致。
 8. **产物名**：✅ M2 落地——ARTIFACT_REGISTRY 按官方 artifact vocabulary 全量映射；门禁产物沿用官方无扩展名文件名。
-9. **sensor**：✅ M2 落地 required-sections（≥2 H2）+ unit-of-work-dependency 边图校验（无环）；traceability sensor 精简版列入 M3。
-10. **Bolt 模型**：✅ M2 落地 `aidlc_bolt`（start/complete/fail + set-autonomy）；Construction 阶段按 Bolt 执行的 stage 选择（3.1-3.7 每 Bolt 重跑）列入 M3。
+9. **sensor**：✅ M2 落地 required-sections（≥2 H2）+ unit-of-work-dependency 边图校验（无环）；traceability sensor 精简版列入 M4。
+10. **Bolt 模型**：✅ M2 落地 `aidlc_bolt`（start/complete/fail + set-autonomy）；M3 `aidlc_swarm` 落地确定性收敛裁判（prepare/check/finalize + SWARM_* 审计链）；Construction 按 Bolt 的 stage 选择列入 M4。
+11. **park/resume**：✅ M3 落地——runtime-only `Parked` / `Parked At Stage` 字段（官方 aidlc-state.ts 语义），route 的 stale-by-progress parked directive，WORKFLOW_PARKED/UNPARKED 事件。
+12. **jump**：✅ M3 落地——resolve（direction + affected_stages）/ execute（forward 标 [S]、backward/redo 重置、target [-]、scope 网格校验）+ STAGE_JUMPED。
+13. **usage ledger**：✅ M3 落地——官方 `aidlc/.aidlc-sessions/usage-ledger.json`（schemaVersion 1，totals + byStage + byModel，无审计事件——账本即记录）。
+14. **reviewer**：✅ M3 落地——REVIEW_REQUESTED/COMPLETED/CLASS_CHANGED/FREEZE_BLOCKED；receipt `<record>/<phase>/<stage>-review.md`；2 轮上限；新鲜性校验（需在最新 STAGE_STARTED 后）列入 M4。
+15. **worktree**：✅ M3 落地——list/status 经 shell 只读执行；create/merge/discard 输出精确 git 命令 + WORKTREE_* 审计（DSH 沙箱内不代跑写操作）。
 
 ## 5. 升级路径
 
-- **状态 schema**：官方 `CURRENT_STATE_VERSION` 变更 → 同步 `scripts/aidlc-state.mjs` 的 `STATE_VERSION`、`reference/state-format.md`、插件内联段；旧状态文件按官方 `classifyStateVersion` 语义拒绝（偏差 6 落地后）。
-- **vendored 内容**：`/tmp/aidlc-workflows`（v2 分支）重新 `cp` 到 `~/.dsh/.agent-presets/aidlc/reference/` 后跑 `node scripts/aidlc-state.test.mjs`（12 断言）+ Task 8/10 集成断言。
+- **状态 schema**：官方 `CURRENT_STATE_VERSION` 变更 → 同步 `scripts/aidlc-state.mjs` 的 `STATE_VERSION`、`reference/state-format.md`、插件内联段；旧状态文件按 `classifyStateVersion` 语义拒绝（✅ 偏差 6 已落地）。
+- **vendored 内容**：`/tmp/aidlc-workflows`（v2 分支）重新 `cp` 到 `~/.dsh/.agent-presets/aidlc/reference/` 后跑 `node scripts/aidlc-state.test.mjs`（118 断言）+ 各里程碑集成断言。
 - **审计对齐**：按偏差 2/3/4 逐项落地后更新本文档状态为 ✅。
