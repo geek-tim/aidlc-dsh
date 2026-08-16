@@ -1,4 +1,4 @@
-import { STATE_VERSION, PHASES, STAGES, GATE_ARTIFACTS, defaultState, parseState, stageOrder, gateRequired, auditEntry, EVENTS, auditJson, auditShardPath } from './aidlc-state.mjs'
+import { STATE_VERSION, PHASES, STAGES, GATE_ARTIFACTS, defaultState, parseState, stageOrder, gateRequired, auditEntry, EVENTS, auditJson, auditShardPath, routeDirective, reportTransition, applyPatch } from './aidlc-state.mjs'
 
 let passed = 0, failed = 0
 function check(name, cond) {
@@ -33,6 +33,50 @@ let threw = false
 try { auditJson('NOT_A_REAL_EVENT', {}) } catch (e) { threw = true }
 check('auditJson rejects unknown event', threw)
 check('auditShardPath', auditShardPath('aidlc/spaces/dev/intents/260816-x', 'dsh', 'sess-1') === 'aidlc/spaces/dev/intents/260816-x/audit/dsh-sess-1.md')
+
+
+// ── M1b: directive contract + route/report ───────────────────────────────────
+const fresh = parseState(state)
+const d0 = routeDirective(fresh)
+check('route fresh -> run-stage workspace-scaffold', d0.kind === 'run-stage' && d0.stage === 'workspace-scaffold')
+check('route init stage has no gate', d0.gate === false)
+// simulate completed scaffold, active detection
+const t1 = applyPatch(state, fresh, { checkboxes: { 'workspace-scaffold': 'x', 'workspace-detection': '-' }, 'Current Stage': 'workspace-detection', 'Next Stage': 'state-init' })
+const p1 = parseState(t1)
+const d1 = routeDirective(p1)
+check('route active stage -> run-stage same stage', d1.kind === 'run-stage' && d1.stage === 'workspace-detection')
+// awaiting approval -> ask
+const t2 = applyPatch(t1, p1, { checkboxes: { 'workspace-detection': '?' } })
+const d2 = routeDirective(parseState(t2))
+check('route awaiting -> ask', d2.kind === 'ask' && d2.stage === 'workspace-detection')
+// report: awaiting-approval on active (t1 has workspace-detection [-])
+const r1 = reportTransition(t1, p1, { stage: 'workspace-detection', result: 'awaiting-approval' })
+check('report awaiting-approval -> [?]', parseState(r1.text).checkboxes['workspace-detection'] === '?')
+check('report awaiting emits STAGE_AWAITING_APPROVAL', r1.events.some(e => e.event === 'STAGE_AWAITING_APPROVAL'))
+// report: completed on active
+const t3 = applyPatch(t1, p1, { checkboxes: { 'workspace-detection': '-' } })
+const r2 = reportTransition(t3, parseState(t3), { stage: 'workspace-detection', result: 'completed' })
+const p3 = parseState(r2.text)
+check('report completed -> [x]', p3.checkboxes['workspace-detection'] === 'x')
+check('report completed advances current', p3.fields['Current Stage'] === 'state-init')
+check('report completed emits COMPLETED+STARTED', r2.events.some(e => e.event === 'STAGE_COMPLETED') && r2.events.some(e => e.event === 'STAGE_STARTED'))
+// report: rejected -> [R] + revision
+const t4 = applyPatch(t1, p1, { checkboxes: { 'workspace-detection': '?' } })
+const r3 = reportTransition(t4, parseState(t4), { stage: 'workspace-detection', result: 'rejected', reason: 'missing detail' })
+check('report rejected -> [R]', parseState(r3.text).checkboxes['workspace-detection'] === 'R')
+check('report rejected bumps revision', parseState(r3.text).fields['Revision Count'] === '4')
+check('report rejected emits REVISING+GATE_REJECTED', r3.events.some(e => e.event === 'STAGE_REVISING') && r3.events.some(e => e.event === 'GATE_REJECTED'))
+// report: revised -> [-] again
+const r4 = reportTransition(r3.text, parseState(r3.text), { stage: 'workspace-detection', result: 'revised' })
+check('report revised -> [-]', parseState(r4.text).checkboxes['workspace-detection'] === '-')
+// report: skipped with reason
+const r5 = reportTransition(t1, p1, { stage: 'workspace-detection', result: 'skipped', reason: 'not needed' })
+check('report skipped -> [S] and advances', parseState(r5.text).checkboxes['workspace-detection'] === 'S' && parseState(r5.text).fields['Current Stage'] === 'state-init')
+// last stage completed -> workflow Completed
+const allDone = applyPatch(state, fresh, { checkboxes: Object.assign(Object.fromEntries(STAGES.filter(s => s.phase !== 'operation' && s.id !== 'ci-pipeline').map(s => [s.id, 'x'])), { 'ci-pipeline': '-' }), 'Current Stage': 'ci-pipeline', 'Next Stage': 'deployment-pipeline' })
+const r6 = reportTransition(allDone, parseState(allDone), { stage: 'ci-pipeline', result: 'completed' })
+check('last completed -> workflow Completed', parseState(r6.text).fields['Status'] === 'Completed')
+check('workflow completed emits WORKFLOW_COMPLETED', r6.events.some(e => e.event === 'WORKFLOW_COMPLETED'))
 
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

@@ -195,4 +195,151 @@ export function auditJson(event, fields) {
 export function auditShardPath(record, host, clone) {
   return `${record}/audit/${host}-${clone}.md`
 }
+
+// ── M1b: directive contract (engine-owned routing) ───────────────────────────
+
+export const DIRECTIVE_KINDS = ['run-stage', 'ask', 'print', 'complete', 'parked', 'scope-confirm']
+
+/** Whether a stage carries an approval gate (all non-initialization, non-operation stages). */
+export function hasGate(stageId) {
+  const s = STAGES.find(x => x.id === stageId)
+  return !!s && s.phase !== 'initialization' && s.phase !== 'operation'
+}
+
+/** Next unfinished in-scope stage after stageId (v1 scope: no operation). */
+export function nextInScope(parsed, stageId) {
+  const idx = stageOrder(stageId)
+  if (idx < 0) return null
+  for (let i = idx + 1; i < STAGES.length; i++) {
+    const s = STAGES[i]
+    if (s.phase === 'operation') continue
+    const mark = parsed.checkboxes[s.id]
+    if (!mark || mark === ' ') return s.id
+    if (mark === '-' || mark === '?' || mark === 'R') return s.id
+  }
+  return null
+}
+
+/** The engine's next move — exactly one typed directive (read-only, never mutates). */
+export function routeDirective(parsed, opts = {}) {
+  const status = parsed.fields['Status'] || 'Running'
+  if (status === 'Completed') return { kind: 'complete', workflow: true }
+  if (opts.parked) return { kind: 'parked', message: opts.parked }
+  let current = parsed.fields['Current Stage'] || null
+  if (!current) {
+    const first = STAGES.find(s => s.phase !== 'operation' && (!parsed.checkboxes[s.id] || parsed.checkboxes[s.id] === ' '))
+    if (!first) return { kind: 'complete', workflow: true }
+    current = first.id
+  }
+  const mark = parsed.checkboxes[current]
+  if (mark === '?') return { kind: 'ask', stage: current, questions: (opts.questions && opts.questions[current]) || '' }
+  if (mark === 'R') return { kind: 'print', message: `Stage ${current} is revising ([R]) — rerun the stage body, then aidlc_report with result revised|completed.` }
+  if (mark === 'x' || mark === 'S') {
+    const next = nextInScope(parsed, current)
+    if (!next) return { kind: 'complete', workflow: true }
+    return { kind: 'run-stage', stage: next, gate: hasGate(next), next_stage: nextInScope(parsed, next) }
+  }
+  return { kind: 'run-stage', stage: current, gate: hasGate(current), next_stage: nextInScope(parsed, current) }
+}
+
+/** Apply a patch to the state text (fields/checkboxes/phases). Auto-bumps Revision Count unless set explicitly. */
+export function applyPatch(text, parsed, patch) {
+  let out = text
+  const replaceField = (name, value) => {
+    const re = new RegExp(`(^- \\*\\*${name}\\*\\*: ).*$`, 'm')
+    out = re.test(out) ? out.replace(re, `$1${value}`) : out
+  }
+  for (const [slug, mark] of Object.entries(patch.checkboxes || {})) {
+    const re = new RegExp(`^- \\[.\\] ${slug} — `, 'm')
+    out = re.test(out) ? out.replace(re, `- [${mark}] ${slug} — `) : out
+  }
+  for (const [name, value] of Object.entries(patch.phases || {})) {
+    replaceField(name, value)
+  }
+  for (const [name, value] of Object.entries(patch)) {
+    if (name === 'checkboxes' || name === 'phases') continue
+    replaceField(name, value)
+  }
+  if (!('Revision Count' in patch)) {
+    replaceField('Revision Count', String((parsed.fields['Revision Count'] ? parseInt(parsed.fields['Revision Count'], 10) : 0) + 1))
+  }
+  return out
+}
+
+/**
+ * The report (commit) side: one stage outcome → state text + audit events.
+ * Pure; the caller persists audit-first, then the returned text.
+ */
+export function reportTransition(text, parsed, { stage, result, reason }) {
+  const idx = stageOrder(stage)
+  if (idx < 0) throw new Error(`unknown stage ${stage}`)
+  const events = []
+  const patch = { checkboxes: {} }
+  const cur = parsed.fields['Current Stage'] || stage
+  const mark = parsed.checkboxes[stage]
+  const curStage = STAGES[idx]
+
+  if (result === 'awaiting-approval') {
+    if (mark !== '-') throw new Error(`stage ${stage} is not active ([-])`)
+    patch.checkboxes[stage] = '?'
+    events.push({ event: 'STAGE_AWAITING_APPROVAL', fields: { stage } })
+  } else if (result === 'completed') {
+    if (mark !== '-' && mark !== '?' && mark !== 'R') throw new Error(`stage ${stage} cannot complete from [${mark}]`)
+    patch.checkboxes[stage] = 'x'
+    events.push({ event: 'STAGE_COMPLETED', fields: { stage } })
+    const next = nextInScope(parsed, stage)
+    if (next) {
+      patch.checkboxes[next] = '-'
+      patch['Current Stage'] = next
+      patch['Next Stage'] = nextInScope(parsed, next) || 'none'
+      events.push({ event: 'STAGE_STARTED', fields: { stage: next, agent: 'conductor' } })
+      const nextStage = STAGES[stageOrder(next)]
+      if (curStage.phase !== nextStage.phase) {
+        patch.phases = { [phaseLabel(nextStage.phase)]: 'Active' }
+        events.push({ event: 'PHASE_STARTED', fields: { phase: nextStage.phase } })
+      }
+    } else {
+      patch['Current Stage'] = stage
+      patch['Next Stage'] = 'none'
+      patch['Status'] = 'Completed'
+      events.push({ event: 'WORKFLOW_COMPLETED', fields: { scope: parsed.fields['Scope'] } })
+    }
+  } else if (result === 'rejected') {
+    if (mark !== '?') throw new Error(`stage ${stage} is not awaiting approval`)
+    patch.checkboxes[stage] = 'R'
+    const rev = String((parseInt(parsed.fields['Revision Count'] || '0', 10) || 0) + 1)
+    patch['Revision Count'] = rev
+    events.push({ event: 'STAGE_REVISING', fields: { stage, revision: rev, feedback: reason || '' } })
+    events.push({ event: 'GATE_REJECTED', fields: { stage } })
+  } else if (result === 'revised') {
+    if (mark !== 'R') throw new Error(`stage ${stage} is not revising`)
+    patch.checkboxes[stage] = '-'
+    events.push({ event: 'STAGE_STARTED', fields: { stage, agent: 'conductor' } })
+  } else if (result === 'skipped') {
+    if (!reason) throw new Error('skipped requires a reason')
+    if (mark !== '-' && mark !== 'R') throw new Error(`stage ${stage} is not active/revising`)
+    patch.checkboxes[stage] = 'S'
+    events.push({ event: 'STAGE_SKIPPED', fields: { stage, reason } })
+    const next = nextInScope(parsed, stage)
+    if (next) {
+      patch.checkboxes[next] = '-'
+      patch['Current Stage'] = next
+      patch['Next Stage'] = nextInScope(parsed, next) || 'none'
+      events.push({ event: 'STAGE_STARTED', fields: { stage: next, agent: 'conductor' } })
+      const nextStage = STAGES[stageOrder(next)]
+      if (curStage.phase !== nextStage.phase) {
+        patch.phases = { [phaseLabel(nextStage.phase)]: 'Active' }
+        events.push({ event: 'PHASE_STARTED', fields: { phase: nextStage.phase } })
+      }
+    } else {
+      patch['Current Stage'] = stage
+      patch['Next Stage'] = 'none'
+      patch['Status'] = 'Completed'
+      events.push({ event: 'WORKFLOW_COMPLETED', fields: { scope: parsed.fields['Scope'] } })
+    }
+  } else {
+    throw new Error(`unknown result ${result}`)
+  }
+  return { text: applyPatch(text, parsed, patch), events }
+}
 // ==== stateEngine end ====

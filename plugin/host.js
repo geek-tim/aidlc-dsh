@@ -3,7 +3,7 @@ return {
     const fs = ctx.get('fs')
     if (fs === undefined) return
 
-        // ==== stateEngine begin (inlined from scripts/aidlc-state.mjs) ====
+            // ==== stateEngine begin (inlined from scripts/aidlc-state.mjs) ====
 const STATE_VERSION = '8'
 
 const PHASES = [
@@ -197,6 +197,153 @@ function auditJson(event, fields) {
 function auditShardPath(record, host, clone) {
   return `${record}/audit/${host}-${clone}.md`
 }
+
+// ── M1b: directive contract (engine-owned routing) ───────────────────────────
+
+const DIRECTIVE_KINDS = ['run-stage', 'ask', 'print', 'complete', 'parked', 'scope-confirm']
+
+/** Whether a stage carries an approval gate (all non-initialization, non-operation stages). */
+function hasGate(stageId) {
+  const s = STAGES.find(x => x.id === stageId)
+  return !!s && s.phase !== 'initialization' && s.phase !== 'operation'
+}
+
+/** Next unfinished in-scope stage after stageId (v1 scope: no operation). */
+function nextInScope(parsed, stageId) {
+  const idx = stageOrder(stageId)
+  if (idx < 0) return null
+  for (let i = idx + 1; i < STAGES.length; i++) {
+    const s = STAGES[i]
+    if (s.phase === 'operation') continue
+    const mark = parsed.checkboxes[s.id]
+    if (!mark || mark === ' ') return s.id
+    if (mark === '-' || mark === '?' || mark === 'R') return s.id
+  }
+  return null
+}
+
+/** The engine's next move — exactly one typed directive (read-only, never mutates). */
+function routeDirective(parsed, opts = {}) {
+  const status = parsed.fields['Status'] || 'Running'
+  if (status === 'Completed') return { kind: 'complete', workflow: true }
+  if (opts.parked) return { kind: 'parked', message: opts.parked }
+  let current = parsed.fields['Current Stage'] || null
+  if (!current) {
+    const first = STAGES.find(s => s.phase !== 'operation' && (!parsed.checkboxes[s.id] || parsed.checkboxes[s.id] === ' '))
+    if (!first) return { kind: 'complete', workflow: true }
+    current = first.id
+  }
+  const mark = parsed.checkboxes[current]
+  if (mark === '?') return { kind: 'ask', stage: current, questions: (opts.questions && opts.questions[current]) || '' }
+  if (mark === 'R') return { kind: 'print', message: `Stage ${current} is revising ([R]) — rerun the stage body, then aidlc_report with result revised|completed.` }
+  if (mark === 'x' || mark === 'S') {
+    const next = nextInScope(parsed, current)
+    if (!next) return { kind: 'complete', workflow: true }
+    return { kind: 'run-stage', stage: next, gate: hasGate(next), next_stage: nextInScope(parsed, next) }
+  }
+  return { kind: 'run-stage', stage: current, gate: hasGate(current), next_stage: nextInScope(parsed, current) }
+}
+
+/** Apply a patch to the state text (fields/checkboxes/phases). Auto-bumps Revision Count unless set explicitly. */
+function applyPatch(text, parsed, patch) {
+  let out = text
+  const replaceField = (name, value) => {
+    const re = new RegExp(`(^- \\*\\*${name}\\*\\*: ).*$`, 'm')
+    out = re.test(out) ? out.replace(re, `$1${value}`) : out
+  }
+  for (const [slug, mark] of Object.entries(patch.checkboxes || {})) {
+    const re = new RegExp(`^- \\[.\\] ${slug} — `, 'm')
+    out = re.test(out) ? out.replace(re, `- [${mark}] ${slug} — `) : out
+  }
+  for (const [name, value] of Object.entries(patch.phases || {})) {
+    replaceField(name, value)
+  }
+  for (const [name, value] of Object.entries(patch)) {
+    if (name === 'checkboxes' || name === 'phases') continue
+    replaceField(name, value)
+  }
+  if (!('Revision Count' in patch)) {
+    replaceField('Revision Count', String((parsed.fields['Revision Count'] ? parseInt(parsed.fields['Revision Count'], 10) : 0) + 1))
+  }
+  return out
+}
+
+/**
+ * The report (commit) side: one stage outcome → state text + audit events.
+ * Pure; the caller persists audit-first, then the returned text.
+ */
+function reportTransition(text, parsed, { stage, result, reason }) {
+  const idx = stageOrder(stage)
+  if (idx < 0) throw new Error(`unknown stage ${stage}`)
+  const events = []
+  const patch = { checkboxes: {} }
+  const cur = parsed.fields['Current Stage'] || stage
+  const mark = parsed.checkboxes[stage]
+  const curStage = STAGES[idx]
+
+  if (result === 'awaiting-approval') {
+    if (mark !== '-') throw new Error(`stage ${stage} is not active ([-])`)
+    patch.checkboxes[stage] = '?'
+    events.push({ event: 'STAGE_AWAITING_APPROVAL', fields: { stage } })
+  } else if (result === 'completed') {
+    if (mark !== '-' && mark !== '?' && mark !== 'R') throw new Error(`stage ${stage} cannot complete from [${mark}]`)
+    patch.checkboxes[stage] = 'x'
+    events.push({ event: 'STAGE_COMPLETED', fields: { stage } })
+    const next = nextInScope(parsed, stage)
+    if (next) {
+      patch.checkboxes[next] = '-'
+      patch['Current Stage'] = next
+      patch['Next Stage'] = nextInScope(parsed, next) || 'none'
+      events.push({ event: 'STAGE_STARTED', fields: { stage: next, agent: 'conductor' } })
+      const nextStage = STAGES[stageOrder(next)]
+      if (curStage.phase !== nextStage.phase) {
+        patch.phases = { [phaseLabel(nextStage.phase)]: 'Active' }
+        events.push({ event: 'PHASE_STARTED', fields: { phase: nextStage.phase } })
+      }
+    } else {
+      patch['Current Stage'] = stage
+      patch['Next Stage'] = 'none'
+      patch['Status'] = 'Completed'
+      events.push({ event: 'WORKFLOW_COMPLETED', fields: { scope: parsed.fields['Scope'] } })
+    }
+  } else if (result === 'rejected') {
+    if (mark !== '?') throw new Error(`stage ${stage} is not awaiting approval`)
+    patch.checkboxes[stage] = 'R'
+    const rev = String((parseInt(parsed.fields['Revision Count'] || '0', 10) || 0) + 1)
+    patch['Revision Count'] = rev
+    events.push({ event: 'STAGE_REVISING', fields: { stage, revision: rev, feedback: reason || '' } })
+    events.push({ event: 'GATE_REJECTED', fields: { stage } })
+  } else if (result === 'revised') {
+    if (mark !== 'R') throw new Error(`stage ${stage} is not revising`)
+    patch.checkboxes[stage] = '-'
+    events.push({ event: 'STAGE_STARTED', fields: { stage, agent: 'conductor' } })
+  } else if (result === 'skipped') {
+    if (!reason) throw new Error('skipped requires a reason')
+    if (mark !== '-' && mark !== 'R') throw new Error(`stage ${stage} is not active/revising`)
+    patch.checkboxes[stage] = 'S'
+    events.push({ event: 'STAGE_SKIPPED', fields: { stage, reason } })
+    const next = nextInScope(parsed, stage)
+    if (next) {
+      patch.checkboxes[next] = '-'
+      patch['Current Stage'] = next
+      patch['Next Stage'] = nextInScope(parsed, next) || 'none'
+      events.push({ event: 'STAGE_STARTED', fields: { stage: next, agent: 'conductor' } })
+      const nextStage = STAGES[stageOrder(next)]
+      if (curStage.phase !== nextStage.phase) {
+        patch.phases = { [phaseLabel(nextStage.phase)]: 'Active' }
+        events.push({ event: 'PHASE_STARTED', fields: { phase: nextStage.phase } })
+      }
+    } else {
+      patch['Current Stage'] = stage
+      patch['Next Stage'] = 'none'
+      patch['Status'] = 'Completed'
+      events.push({ event: 'WORKFLOW_COMPLETED', fields: { scope: parsed.fields['Scope'] } })
+    }
+  } else {
+    throw new Error(`unknown result ${result}`)
+  }
+  return { text: applyPatch(text, parsed, patch), events }
+}
     // ==== stateEngine end ====
 
     const stageOf = (slug) => { const s = STAGES.find(x => x.id === slug); return s ? s.phase : '' }
@@ -257,27 +404,6 @@ function auditShardPath(record, host, clone) {
       return phaseId ? `${base}/${phaseId}` : base
     }
 
-    function updateStateText(text, parsed, patch) {
-      let out = text
-      const replaceField = (name, value) => {
-        const re = new RegExp(`(^- \\*\\*${name}\\*\\*: ).*$`, 'm')
-        out = re.test(out) ? out.replace(re, `$1${value}`) : out
-      }
-      for (const [slug, mark] of Object.entries(patch.checkboxes || {})) {
-        const re = new RegExp(`^- \\[.\\] ${slug} — `, 'm')
-        out = re.test(out) ? out.replace(re, `- [${mark}] ${slug} — `) : out
-      }
-      for (const [name, value] of Object.entries(patch.phases || {})) {
-        replaceField(name, value)
-      }
-      for (const [name, value] of Object.entries(patch)) {
-        if (name === 'checkboxes' || name === 'phases') continue
-        replaceField(name, value)
-      }
-      replaceField('Revision Count', String((parsed.fields['Revision Count'] ? parseInt(parsed.fields['Revision Count'], 10) : 0) + (patch.bumpRevision === false ? 0 : 1)))
-      return out
-    }
-
     // ── shared text builders (used by both tools and slash commands) ──────────
 
     async function intentCreateText(cwd, space, label, project, scope, userInput) {
@@ -306,7 +432,7 @@ function auditShardPath(record, host, clone) {
       if (missing.length === 0) {
         await appendAudit(cwd, 'PHASE_VERIFIED', { phase, pass: true })
         const patch = { phases: { [phaseLabel(phase)]: 'Verified' } }
-        await writeState(cwd, updateStateText(st.text, st.parsed, patch))
+        await writeState(cwd, applyPatch(st.text, st.parsed, patch))
         return `GATE_PASS: ${phase} — all ${required.length} artifacts present. Phase marked Verified.`
       }
       return `GATE_FAIL: ${phase} — missing: ${missing.join(', ')}`
@@ -336,7 +462,7 @@ function auditShardPath(record, host, clone) {
       const completedCount = Object.values(st.parsed.checkboxes).filter(m => m === 'x' || m === 'S').length
       const phasePatch = prev && prev.phase !== targetStage.phase ? { [phaseLabel(targetStage.phase)]: 'Active' } : {}
       const patch = { checkboxes: { [current]: prevMark === 'S' ? 'S' : 'x', [target]: '-' }, phases: phasePatch, 'Current Stage': target, 'Next Stage': next, 'Lifecycle Phase': lifecycle, Completed: completedCount }
-      await writeState(cwd, updateStateText(st.text, st.parsed, patch))
+      await writeState(cwd, applyPatch(st.text, st.parsed, patch))
       return `ADVANCED: ${current} [x] -> ${target} [-]. Next: ${next}.`
     }
 
@@ -405,6 +531,30 @@ function auditShardPath(record, host, clone) {
       'Full AIDLC state report: workflow/phase/stage status, scope, depth, autonomy mode, artifact summary.',
       { cwd: { type: 'string' } },
       async (args) => reportText(args.cwd || '.')))
+
+    harness.registerTool(ctx, tool('aidlc_route',
+      'Engine routing (read-only): emit exactly one typed directive (run-stage/ask/print/complete/parked) for the next move. The conductor acts on the directive, then commits with aidlc_commit.',
+      { cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return JSON.stringify({ kind: 'print', message: 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.' })
+        return JSON.stringify(routeDirective(st.parsed))
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_commit',
+      'Commit one stage outcome (report side): awaiting-approval | completed | rejected | revised | skipped. Audit-first: emits the official taxonomy events, then updates aidlc-state.md atomically.',
+      { stage: { type: 'string', required: true }, result: { type: 'string', required: true }, reason: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        const out = reportTransition(st.text, st.parsed, { stage: args.stage, result: args.result, reason: args.reason })
+        for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
+        await writeState(cwd, out.text)
+        const mark = parseState(out.text).checkboxes[args.stage]
+        return `COMMITTED: ${args.stage} [${mark}] via ${args.result}; events: ${out.events.map(e => e.event).join(', ')}`
+      }))
 
     harness.registerTool(ctx, tool('aidlc_audit',
       'Append a JSON audit event (official taxonomy, e.g. STAGE_SKIPPED, DECISION_RECORDED, HUMAN_TURN). Audit-first; never skips the log.',
