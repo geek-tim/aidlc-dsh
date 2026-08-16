@@ -64,6 +64,15 @@
 19. **persona vendored**：✅ M4 落地（G28）——operations/composer/architecture-reviewer 补入 `reference/personas/`（14 个官方 agent 全量）。
 20. **G25 fresh-session handoff**：✅ 部分落地——`aidlc_intents` 列活动意图、`aidlc_report` 续接、注册表查询；自动 resume-rebind 随 DSH 会话机制（文档级）。
 21. **G23 插件格式映射**：文档级（P3 长尾）——官方 plugin 目录格式 ↔ DSH preset/动态插件映射，未实现官方格式适配器。
+22. **阶段图全量编译 + 配置**：✅ M5 落地——`aidlc_graph compile` 输出 17 字段完整 graph（consumes / requires_stage / sensors / reviewer / review_class 等）持久化 `aidlc/tools/data/stage-graph.json`（RECOMPOSED 事件）；`validate-grid` 校验 Stage-by-Scope 网格漂移；`aidlc_config` 读写 Depth / Test Strategy / Review Required（minimal|standard|comprehensive；DEPTH_CHANGED / TEST_STRATEGY_CHANGED / SCOPE_CHANGED）。
+23. **附加 sensors**：✅ M5 落地——linter（headings / kebab-case / trailing）、upstream-coverage（≥80% OK 比率）、claim-sources（produces ↔ claims 双向核对），与官方 6 传感器集对齐（required-sections、traceability 见偏差 9/5）。
+24. **审计查询层**：✅ M5 落地——`aidlc_audit list|stats|by-stage`（byEvent/byStage 计数），支持活动追踪与事件回查。
+25. **intents 生命周期**：✅ M5 落地——`aidlc_intents status|complete`（状态 running→completed）；`aidlc_commit` 在 WORKFLOW_COMPLETED 时自动标记注册表行 completed（slugify(label) ↔ dirName 匹配）。
+26. **state-transition-guard**：✅ M6 落地——`aidlc_commit` 前置显式转换矩阵（awaiting-approval←[-]；completed←[-]/[?]/[R]；rejected←[?]；revised←[R]；skipped←[-]/[R]），非法转换 BLOCKED（不写状态、不写事件）。
+27. **run-sensors hook**：✅ M6 落地——`aidlc_artifact` 写产物后自动运行该产物声明的传感器（required-sections / traceability），发射 SENSOR_PASSED/FAILED（`auto:true`），与官方 run-sensors 一致。
+28. **reviewer freeze + plan-approval guard**：✅ M6 落地——`aidlc_commit` 对 REVIEW_FREEZE_BLOCKED 后无新 REVIEW_COMPLETED 的阶段 BLOCKED；code-generation completed 必须已有 DECISION_RECORDED（否则 BLOCKED + PLAN_APPROVAL_BLOCKED），对齐官方 plan-approval-guard 的"总是要求批准"语义。
+29. **deliver-stage-rules**：✅ M6 落地——`aidlc_route` 指令附带 `rules` 束（org/team/project/phase 四层 memory 文件的 bullet 规则，按层前缀），对齐官方 steering 规则分发。
+30. **graph 漂移医生**：✅ M6 落地——`aidlc_doctor` 校验持久化 `stage-graph.json`（缺失/未知阶段、phase 错配），配合 `aidlc_graph compile` 修复后 DOCTOR_OK。
 
 ## 5. 升级路径
 
