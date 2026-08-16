@@ -1,0 +1,111 @@
+return {
+  inject: ['timer'],
+  apply(ctx) {
+    const slots = ctx.get('slots')
+    if (slots === undefined) return
+
+    const store = { open: false, state: null, listeners: new Set() }
+    const emit = () => { for (const l of store.listeners) l() }
+    const subscribe = (fn) => { store.listeners.add(fn); return () => store.listeners.delete(fn) }
+    const refresh = async () => {
+      try {
+        const s = await host.call('get-state', {})
+        if (s) { store.state = s; emit() }
+      } catch (e) { /* panel keeps last state */ }
+    }
+
+    const phaseMeta = [
+      { key: 'Initialization', short: 'INIT', color: '#9c27b0' },
+      { key: 'Ideation', short: 'IDEA', color: '#4caf50' },
+      { key: 'Inception', short: 'INCE', color: '#2196f3' },
+      { key: 'Construction', short: 'CONS', color: '#ff9800' },
+      { key: 'Operation', short: 'OPER', color: '#e91e63' },
+    ]
+    const phaseIndex = () => {
+      if (!store.state || !store.state.fields) return -1
+      const lp = String(store.state.fields['Lifecycle Phase'] || '').toLowerCase()
+      return phaseMeta.findIndex(p => p.key.toLowerCase() === lp)
+    }
+
+    function ProgressBar() {
+      const [, force] = React.useState(0)
+      React.useEffect(() => subscribe(() => force(x => x + 1)), [])
+      const st = store.state
+      if (!st) return React.createElement('div', null, 'AIDLC: no workflow')
+      const total = Object.keys(st.checkboxes).length
+      const done = Object.values(st.checkboxes).filter(m => m === 'x' || m === 'S').length
+      const pct = total ? Math.round(done / total * 100) : 0
+      const idx = phaseIndex()
+      const label = idx >= 0 ? phaseMeta[idx].short : '?'
+      const cur = st.fields['Current Stage'] || ''
+      const outer = { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--dsh-text-secondary, #888)' }
+      const bar = { flex: 1, height: 4, borderRadius: 2, background: 'rgba(128,128,128,.25)', overflow: 'hidden' }
+      const fill = { width: pct + '%', height: '100%', background: idx >= 0 ? phaseMeta[idx].color : '#888', transition: 'width .3s' }
+      return React.createElement('div', { style: outer },
+        React.createElement('span', null, `AIDLC ${label} · ${cur || '—'} · ${done}/${total} (${pct}%)`),
+        React.createElement('div', { style: bar }, React.createElement('div', { style: fill })))
+    }
+
+    function Panel() {
+      const [, force] = React.useState(0)
+      React.useEffect(() => subscribe(() => force(x => x + 1)), [])
+      React.useEffect(() => {
+        refresh()
+        const disp = ctx.interval(refresh, 5000)
+        return () => disp()
+      }, [])
+      const pos = React.useState({ x: 24, y: 80 })[0]
+      const drag = React.useState(null)[0]
+      if (!store.open) return null
+      const st = store.state
+      const stl = { position: 'fixed', left: pos.x, top: pos.y, width: 360, zIndex: 9999, background: 'var(--dsh-surface, #1e1e2e)', border: '1px solid rgba(128,128,128,.35)', borderRadius: 8, boxShadow: '0 8px 24px rgba(0,0,0,.35)', color: 'var(--dsh-text-primary, #eee)', fontFamily: 'var(--dsh-font, system-ui)', fontSize: 13 }
+      const head = { padding: '8px 12px', cursor: 'move', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid rgba(128,128,128,.2)', userSelect: 'none' }
+      const body = { padding: 12, maxHeight: 420, overflowY: 'auto' }
+      const onDown = (e) => {
+        drag.x = e.clientX - pos.x
+        drag.y = e.clientY - pos.y
+        const mv = (ev) => { pos.x = ev.clientX - drag.x; pos.y = ev.clientY - drag.y; force(x => x + 1) }
+        const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up) }
+        window.addEventListener('pointermove', mv)
+        window.addEventListener('pointerup', up)
+      }
+      const rows = []
+      if (st) {
+        for (const p of phaseMeta) {
+          const status = st.phases[p.key] || 'Pending'
+          rows.push(React.createElement('div', { key: p.key, style: { display: 'flex', gap: 8, alignItems: 'center', margin: '4px 0' } },
+            React.createElement('span', { style: { width: 10, height: 10, borderRadius: 3, background: p.color } }),
+            React.createElement('span', { style: { width: 110 } }, p.key),
+            React.createElement('span', null, status)))
+        }
+        rows.push(React.createElement('div', { key: 'progress', style: { marginTop: 8 } }, React.createElement(ProgressBar, null)))
+        rows.push(React.createElement('div', { key: 'cur', style: { marginTop: 8 } },
+          `Current: ${st.fields['Current Stage']} | Next: ${st.fields['Next Stage']} | Autonomy: ${st.fields['Construction Autonomy Mode']}`))
+        rows.push(React.createElement('button', { key: 'refresh', onClick: refresh, style: { marginTop: 8, padding: '4px 10px' } }, 'Refresh'))
+      } else {
+        rows.push(React.createElement('div', { key: 'empty' }, 'No AIDLC state yet — run aidlc_intent_create.'))
+      }
+      return React.createElement('div', { style: stl },
+        React.createElement('div', { style: head, onPointerDown: onDown },
+          React.createElement('span', null, 'AIDLC Workflow'),
+          React.createElement('button', { onClick: () => { store.open = false; emit() }, style: { border: 'none', background: 'none', cursor: 'pointer', color: 'inherit' } }, '✕')),
+        React.createElement('div', { style: body }, rows))
+    }
+
+    slots.inject('sidebar.footer.action', () => slots.register(
+      { name: 'sidebar.footer.action', id: 'aidlc-toggle', order: 10, label: 'AIDLC' },
+      () => React.createElement('button', {
+        onClick: () => { store.open = !store.open; emit() },
+        title: 'Toggle AIDLC workflow panel',
+        style: { cursor: 'pointer', fontSize: 13 },
+      }, 'AIDLC')))
+
+    slots.inject('shell.overlay', () => slots.register(
+      { name: 'shell.overlay', id: 'aidlc-panel' },
+      () => React.createElement(Panel, null)))
+
+    slots.inject('conversation.composer.dock', () => slots.register(
+      { name: 'conversation.composer.dock', id: 'aidlc-progress', order: 20 },
+      () => React.createElement(ProgressBar, null)))
+  },
+}
