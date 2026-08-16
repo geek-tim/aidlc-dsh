@@ -3,7 +3,7 @@ return {
     const fs = ctx.get('fs')
     if (fs === undefined) return
 
-    // ==== stateEngine begin (inlined from scripts/aidlc-state.mjs) ====
+        // ==== stateEngine begin (inlined from scripts/aidlc-state.mjs) ====
 const STATE_VERSION = '8'
 
 const PHASES = [
@@ -166,6 +166,37 @@ function auditEntry(text) {
   const pad = n => String(n).padStart(2, '0')
   return `- ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${text}`
 }
+
+// Official 82-event audit taxonomy (subset of core/knowledge/aidlc-shared/audit-format.md).
+const EVENTS = [
+  'ARTIFACT_CREATED', 'ARTIFACT_REUSED', 'ARTIFACT_UPDATED', 'AUDIT_FORKED', 'AUDIT_MERGED', 'AUTONOMY_MODE_SET',
+  'BOLT_COMPLETED', 'BOLT_FAILED', 'BOLT_STARTED', 'DECISION_RECORDED', 'DEPTH_CHANGED', 'ERROR_LOGGED',
+  'GATE_APPROVED', 'GATE_REJECTED', 'GUARDRAIL_LOADED', 'HEALTH_CHECKED', 'HUMAN_TURN', 'MEMORY_EMPTY',
+  'MERGE_DISPATCH_FALLBACK', 'MERGE_DISPATCH_INVOKED', 'MERGE_DISPATCH_RETURNED', 'PHASE_COMPLETED', 'PHASE_SKIPPED',
+  'PHASE_STARTED', 'PHASE_VERIFIED', 'PLAN_APPROVAL_BLOCKED', 'PLUGIN_SELECTION_CHANGED', 'PRACTICES_AFFIRMED',
+  'PRACTICES_DISCOVERED', 'PRACTICES_OVERRIDE', 'PRACTICES_SECTION_EMPTY', 'QUESTION_ANSWERED', 'RECOMPOSED',
+  'RECOVERY_COMPLETED', 'REVIEW_CLASS_CHANGED', 'REVIEW_COMPLETED', 'REVIEW_FREEZE_BLOCKED', 'REVIEW_REQUESTED',
+  'REVIEWER_SCOPE_BLOCKED', 'RULE_LEARNED', 'SCOPE_CHANGED', 'SCOPE_DETECTED', 'SENSOR_BUDGET_OVERRIDE',
+  'SENSOR_FAILED', 'SENSOR_FIRED', 'SENSOR_PASSED', 'SENSOR_PROPOSED', 'SESSION_COMPACTED', 'SESSION_ENDED',
+  'SESSION_RESUMED', 'SESSION_STARTED', 'STAGE_AWAITING_APPROVAL', 'STAGE_COMPLETED', 'STAGE_JUMPED',
+  'STAGE_REVISING', 'STAGE_SKIPPED', 'STAGE_STARTED', 'STATE_FORKED', 'STATE_MERGED', 'SUBAGENT_COMPLETED',
+  'SUMMARY_CONFIRMATION_RECORDED', 'SWARM_BATON_RETURNED', 'SWARM_COMPLETED', 'SWARM_DEGRADED',
+  'SWARM_STARTED', 'SWARM_UNIT_CONVERGED', 'SWARM_UNIT_FAILED', 'TEST_STRATEGY_CHANGED', 'UNIT_COMPLETED',
+  'UNIT_PAUSED', 'UNIT_RESUMED', 'UNIT_STARTED', 'WORKFLOW_COMPLETED', 'WORKFLOW_PARKED', 'WORKFLOW_STARTED',
+  'WORKFLOW_UNPARKED', 'WORKSPACE_INITIALISED', 'WORKSPACE_SCAFFOLDED', 'WORKSPACE_SCANNED', 'WORKTREE_CREATED',
+  'WORKTREE_DISCARDED', 'WORKTREE_MERGED',
+]
+
+/** One JSON audit line, matching the official AuditEntryInput shape (eventType + timestamp + fields). */
+function auditJson(event, fields) {
+  if (!EVENTS.includes(event)) throw new Error(`unknown audit event ${event}`)
+  return JSON.stringify(Object.assign({ eventType: event, timestamp: new Date().toISOString() }, fields || {}))
+}
+
+/** Per-clone audit shard path under an intent record dir (official layout). */
+function auditShardPath(record, host, clone) {
+  return `${record}/audit/${host}-${clone}.md`
+}
     // ==== stateEngine end ====
 
     const stageOf = (slug) => { const s = STAGES.find(x => x.id === slug); return s ? s.phase : '' }
@@ -185,14 +216,29 @@ function auditEntry(text) {
       await fs.writeText(target, content)
     }
 
-    async function appendAudit(cwd, text) {
-      const d = new Date()
-      const pad = n => String(n).padStart(2, '0')
-      const shard = `audit/${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.md`
+    // Per-clone id: the initiating agent's session id when available.
+    const cloneId = () => {
+      try {
+        const agents = ctx.get('agents')
+        const init = agents && agents.currentInitiator && agents.currentInitiator()
+        return (init && init.session && init.session.id) || 'dsh'
+      } catch (e) { return 'dsh' }
+    }
+
+    // Audit-first: JSON event line into <record>/audit/<host>-<clone>.md.
+    // recordOverride lets intent-create write the audit before the state exists.
+    async function appendAudit(cwd, event, fields, recordOverride) {
+      let rec = recordOverride
+      if (!rec) {
+        const st = await readState(cwd)
+        if (!st) throw new Error('NO_STATE: run aidlc_intent_create (or /aidlc intent) first.')
+        rec = await recordPath(st.parsed, '')
+      }
+      const shard = auditShardPath(rec, 'dsh', cloneId())
       const target = await fs.resolve(shard, { cwd })
       const info = await fs.stat(target)
       const prev = info ? (await fs.readText(target)).replace(/\n?$/, '\n') : ''
-      await fs.writeText(target, prev + auditEntry(text) + '\n')
+      await fs.writeText(target, prev + auditJson(event, fields) + '\n')
     }
 
     async function detectProjectType(cwd) {
@@ -239,7 +285,8 @@ function auditEntry(text) {
       const projectType = await detectProjectType(cwd)
       const root = await fs.resolve('.', { cwd })
       const rootPath = await fs.processPath(root)
-      await appendAudit(cwd, `WORKFLOW_STARTED intent ${label} — ${userInput || ''}`)
+      const rec = `aidlc/spaces/${space}/intents/${label}`
+      await appendAudit(cwd, 'WORKFLOW_STARTED', { scope: scope || 'mvp', request: userInput || '', space, label }, rec)
       const text = defaultState({ project: project || 'Project', projectType, scope: scope || 'mvp', cwd: rootPath, space, label })
       await writeState(cwd, text)
       return `CREATED: aidlc-state.md (projectType=${projectType}). Workflow Running at Initialization 0.1 workspace-scaffold.`
@@ -257,7 +304,7 @@ function auditEntry(text) {
         if (!info || info.type !== 'file') missing.push(artifact)
       }
       if (missing.length === 0) {
-        await appendAudit(cwd, `PHASE_VERIFIED ${phase} pass`)
+        await appendAudit(cwd, 'PHASE_VERIFIED', { phase, pass: true })
         const patch = { phases: { [phaseLabel(phase)]: 'Verified' } }
         await writeState(cwd, updateStateText(st.text, st.parsed, patch))
         return `GATE_PASS: ${phase} — all ${required.length} artifacts present. Phase marked Verified.`
@@ -282,8 +329,8 @@ function auditEntry(text) {
         return `REJECTED: phase ${prev.phase} not Verified — run aidlc_gate_check first.`
       }
       const current = st.parsed.fields['Current Stage'] || (idx > 0 ? STAGES[idx - 1].id : 'none')
-      await appendAudit(cwd, `STAGE_COMPLETED ${current}`)
-      await appendAudit(cwd, `STAGE_STARTED ${target}`)
+      await appendAudit(cwd, 'STAGE_COMPLETED', { stage: current })
+      await appendAudit(cwd, 'STAGE_STARTED', { stage: target, agent: 'conductor' })
       const next = STAGES[idx + 1] ? STAGES[idx + 1].id : 'none'
       const lifecycle = targetStage.phase.toUpperCase()
       const completedCount = Object.values(st.parsed.checkboxes).filter(m => m === 'x' || m === 'S').length
@@ -360,9 +407,15 @@ function auditEntry(text) {
       async (args) => reportText(args.cwd || '.')))
 
     harness.registerTool(ctx, tool('aidlc_audit',
-      'Append an audit entry (complete raw text + timestamp). Audit-first; never skips the log.',
-      { text: { type: 'string', required: true }, cwd: { type: 'string' } },
-      async (args) => auditAppendText(args.cwd || '.', args.text)))
+      'Append a JSON audit event (official taxonomy, e.g. STAGE_SKIPPED, DECISION_RECORDED, HUMAN_TURN). Audit-first; never skips the log.',
+      { event: { type: 'string', required: true }, text: { type: 'string' }, stage: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => {
+        const fields = {}
+        if (args.text) fields.text = args.text
+        if (args.stage) fields.stage = args.stage
+        await appendAudit(args.cwd || '.', args.event, fields)
+        return `AUDIT_APPENDED: ${args.event}`
+      }))
 
     // ── slash commands (human UI) ─────────────────────────────────────────────
 
@@ -433,13 +486,23 @@ function auditEntry(text) {
     })
     harness.handle('get-audit-tail', async (args) => {
       const cwd = (args && args.cwd) || '.'
-      const d = new Date()
-      const pad = n => String(n).padStart(2, '0')
-      const shard = `audit/${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.md`
       try {
-        const target = await fs.resolve(shard, { cwd })
-        const text = await fs.readText(target)
-        return text.split('\n').filter(Boolean).slice(-20)
+        const st = await readState(cwd)
+        if (!st) return []
+        const rec = await recordPath(st.parsed, '')
+        const dir = await fs.resolve(`${rec}/audit`, { cwd })
+        const entries = await fs.listDir(dir)
+        const shards = entries.filter(e => e.type === 'file' && e.name.endsWith('.md'))
+        const lines = []
+        for (const shard of shards) {
+          const text = await fs.readText(shard.target)
+          for (const line of text.split('\n')) {
+            const t = line.trim()
+            if (t) lines.push(t)
+          }
+        }
+        lines.sort()
+        return lines.slice(-20)
       } catch (e) { return [] }
     })
   },
