@@ -1,4 +1,4 @@
-import { STATE_VERSION, PHASES, STAGES, GATE_ARTIFACTS, defaultState, parseState, stageOrder, gateRequired, auditEntry, EVENTS, auditJson, auditShardPath, routeDirective, reportTransition, applyPatch, SCOPES, stagesForScope, detectScope, hasHumanTurnSince, ARTIFACT_REGISTRY, artifactPath, isArtifactOf, runtimeGraph, requiredSectionsCheck, autonomyModeValid, stageRunnerInfo, memoryDir, knowledgeDir, classifyStateVersion, parkPatch, unparkPatch, jumpResolve, jumpExecute, doctorReport, usageLedgerPath, emptyUsageLedger, foldUsageLedger, swarmPrepare, swarmCheck, swarmFinalize, reviewPath, reviewTransition, worktreeCmd, worktreeEvent, uuidv7, idSuffix, slugify, intentsRegistryPath, intentDirName, appendIntentEntry, parseIntentsRegistry, parseStageFrontmatter, compileStageGraph, validateGraphAgainstStatic, PERSONAS, personaForStage, traceabilityCheck, hasFreshReview, boltStages, compileStageGraphFull, graphJsonPath, validateGrid, DEPTHS, TEST_STRATEGIES, CONFIG_KEYS, configValid, configPatch, lintCheck, upstreamCoverageCheck, claimsCheck, auditStats, markIntentCompleted, intentStatus } from './aidlc-state.mjs'
+import { STATE_VERSION, PHASES, STAGES, GATE_ARTIFACTS, defaultState, parseState, stageOrder, gateRequired, auditEntry, EVENTS, auditJson, auditShardPath, routeDirective, reportTransition, applyPatch, SCOPES, stagesForScope, detectScope, hasHumanTurnSince, ARTIFACT_REGISTRY, artifactPath, isArtifactOf, runtimeGraph, requiredSectionsCheck, autonomyModeValid, stageRunnerInfo, memoryDir, knowledgeDir, classifyStateVersion, parkPatch, unparkPatch, jumpResolve, jumpExecute, doctorReport, usageLedgerPath, emptyUsageLedger, foldUsageLedger, swarmPrepare, swarmCheck, swarmFinalize, reviewPath, reviewTransition, worktreeCmd, worktreeEvent, uuidv7, idSuffix, slugify, intentsRegistryPath, intentDirName, appendIntentEntry, parseIntentsRegistry, parseStageFrontmatter, compileStageGraph, validateGraphAgainstStatic, PERSONAS, personaForStage, traceabilityCheck, hasFreshReview, boltStages, compileStageGraphFull, graphJsonPath, validateGrid, DEPTHS, TEST_STRATEGIES, CONFIG_KEYS, configValid, configPatch, lintCheck, upstreamCoverageCheck, claimsCheck, auditStats, markIntentCompleted, intentStatus, transitionGuard, sensorForArtifact, reviewFreezeCheck, planApprovalRequired, planApproved, rulesForStage, graphDriftCheck } from './aidlc-state.mjs'
 
 let passed = 0, failed = 0
 function check(name, cond) {
@@ -341,6 +341,69 @@ check('markIntentCompleted sets completed', completed5[0].status === 'completed'
 check('markIntentCompleted preserves others', markIntentCompleted([{ uuid: 'a', slug: 'a', dirName: 'd1', status: 'running' }, { uuid: 'b', slug: 'b', dirName: 'd2', status: 'running' }], 'd1')[1].status === 'running')
 check('intentStatus found', intentStatus(regList5, '260816-x') === 'running')
 check('intentStatus missing', intentStatus(regList5, 'nope') === null)
+
+// ── M6a: transition guard ────────────────────────────────────────────────────
+check('guard awaiting-approval from -', transitionGuard('-', 'awaiting-approval').ok === true)
+check('guard awaiting-approval from x rejected', transitionGuard('x', 'awaiting-approval').ok === false)
+check('guard completed from ?', transitionGuard('?', 'completed').ok === true)
+check('guard completed from space rejected', transitionGuard(' ', 'completed').ok === false)
+check('guard rejected from ?', transitionGuard('?', 'rejected').ok === true)
+check('guard revised from R', transitionGuard('R', 'revised').ok === true)
+check('guard skipped from -', transitionGuard('-', 'skipped').ok === true)
+
+// ── M6c: sensor routing ──────────────────────────────────────────────────────
+check('sensorForArtifact traceability', sensorForArtifact('traceability.json') === 'traceability')
+check('sensorForArtifact requirements', sensorForArtifact('requirements') === 'required-sections')
+check('sensorForArtifact unit-of-work-dependency', sensorForArtifact('unit-of-work-dependency') === 'required-sections')
+check('sensorForArtifact unknown', sensorForArtifact('nope') === null)
+
+// ── M6e: review freeze ───────────────────────────────────────────────────────
+const freezeAudit = [
+  JSON.stringify({ eventType: 'REVIEW_FREEZE_BLOCKED', timestamp: '2026-08-16T10:00:00Z', stage: 'a' }),
+]
+check('freeze active without completion', reviewFreezeCheck(freezeAudit, 'a').frozen === true)
+const freezeResolved = [
+  JSON.stringify({ eventType: 'REVIEW_FREEZE_BLOCKED', timestamp: '2026-08-16T10:00:00Z', stage: 'a' }),
+  JSON.stringify({ eventType: 'REVIEW_COMPLETED', timestamp: '2026-08-16T10:05:00Z', stage: 'a' }),
+]
+check('freeze resolved by completion', reviewFreezeCheck(freezeResolved, 'a').frozen === false)
+check('no freeze', reviewFreezeCheck([], 'a').frozen === false)
+
+// ── M6f: plan approval guard ─────────────────────────────────────────────────
+check('planApprovalRequired code-generation', planApprovalRequired('code-generation') === true)
+check('planApprovalRequired other', planApprovalRequired('requirements-analysis') === false)
+// Official semantics: approval is ALWAYS required — no DECISION_RECORDED means not approved,
+// so the guard triggers even when it never blocked before.
+check('planApproved without any decision', planApproved([], 'code-generation') === false)
+const planDecisionOnly = [
+  JSON.stringify({ eventType: 'DECISION_RECORDED', timestamp: '2026-08-16T10:00:00Z', stage: 'code-generation' }),
+]
+check('planApproved decision without block', planApproved(planDecisionOnly, 'code-generation') === true)
+const planBlocked = [
+  JSON.stringify({ eventType: 'PLAN_APPROVAL_BLOCKED', timestamp: '2026-08-16T10:00:00Z', stage: 'code-generation' }),
+]
+check('planApproved blocked without decision', planApproved(planBlocked, 'code-generation') === false)
+const planApprovedAudit = [
+  JSON.stringify({ eventType: 'PLAN_APPROVAL_BLOCKED', timestamp: '2026-08-16T10:00:00Z', stage: 'code-generation' }),
+  JSON.stringify({ eventType: 'DECISION_RECORDED', timestamp: '2026-08-16T10:10:00Z', stage: 'code-generation' }),
+]
+check('planApproved blocked then approved', planApproved(planApprovedAudit, 'code-generation') === true)
+const planStaleDecision = [
+  JSON.stringify({ eventType: 'DECISION_RECORDED', timestamp: '2026-08-16T10:00:00Z', stage: 'code-generation' }),
+  JSON.stringify({ eventType: 'PLAN_APPROVAL_BLOCKED', timestamp: '2026-08-16T10:10:00Z', stage: 'code-generation' }),
+]
+check('planApproved decision before later block', planApproved(planStaleDecision, 'code-generation') === false)
+
+// ── M6i: rules delivery ──────────────────────────────────────────────────────
+const rules = rulesForStage({ org: '- org rule one\n- org rule two', team: '- team rule', project: '', phase: '' }, 'intent-capture')
+check('rulesForStage layers', rules.length === 3 && rules[0] === 'org: org rule one' && rules[2] === 'team: team rule')
+
+// ── M6j: graph drift ─────────────────────────────────────────────────────────
+const gdOk = graphDriftCheck(JSON.stringify(STAGES.map(s => ({ slug: s.id, phase: s.phase }))), parseState(state))
+check('graphDrift ok when aligned', gdOk.ok === true && gdOk.stages === 33)
+const gdBad = graphDriftCheck(JSON.stringify([{ slug: 'nope', phase: 'ideation' }]), parseState(state))
+check('graphDrift flags missing+extra', gdBad.ok === false && gdBad.issues.length >= 2)
+check('graphDrift invalid json', graphDriftCheck('{oops', parseState(state)).ok === false)
 
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

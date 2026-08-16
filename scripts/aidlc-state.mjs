@@ -1222,4 +1222,105 @@ export function intentStatus(list, dirName) {
   const e = (list || []).find(x => x.dirName === dirName)
   return e ? e.status : null
 }
+
+// ==== M6a: state-transition-guard — explicit legal-transition check ====
+
+export function transitionGuard(mark, action) {
+  const legal = {
+    'awaiting-approval': ['-'],
+    completed: ['-', '?', 'R'],
+    rejected: ['?'],
+    revised: ['R'],
+    skipped: ['-', 'R'],
+  }
+  const allowed = legal[action] || []
+  return { ok: allowed.includes(mark), allowed, action }
+}
+
+// ==== M6c: sensor routing for artifacts ====
+
+export function sensorForArtifact(artifact) {
+  if (artifact === 'traceability.json') return 'traceability'
+  if (artifact === 'requirements' || artifact === 'unit-of-work' || artifact === 'unit-of-work-dependency' || artifact === 'intent-statement' || artifact === 'scope-document' || artifact === 'initiative-brief' || artifact === 'bolt-plan' || artifact === 'test-results' || artifact === 'quality-report') return 'required-sections'
+  return null
+}
+
+// ==== M6e: review-freeze check — REVIEW_FREEZE_BLOCKED without a later REVIEW_COMPLETED ====
+
+export function reviewFreezeCheck(auditLines, stage) {
+  let freeze = null
+  let completed = null
+  for (const line of auditLines) {
+    let e = null
+    try { e = JSON.parse(line) } catch (err) { e = null }
+    if (e && e.eventType && e.timestamp) {
+      if (e.eventType === 'REVIEW_FREEZE_BLOCKED' && e.stage === stage) freeze = e.timestamp
+      if (e.eventType === 'REVIEW_COMPLETED' && e.stage === stage) completed = e.timestamp
+    }
+  }
+  if (!freeze) return { frozen: false }
+  return { frozen: !completed || completed <= freeze, freezeAt: freeze }
+}
+
+// ==== M6f: plan-approval-guard — code-generation needs an approved plan ====
+
+export function planApprovalRequired(stage) {
+  return stage === 'code-generation'
+}
+
+export function planApproved(auditLines, stage) {
+  let blocked = null
+  let approved = null
+  for (const line of auditLines) {
+    let e = null
+    try { e = JSON.parse(line) } catch (err) { e = null }
+    if (e && e.eventType && e.timestamp) {
+      if (e.eventType === 'PLAN_APPROVAL_BLOCKED' && e.stage === stage) blocked = e.timestamp
+      if (e.eventType === 'DECISION_RECORDED' && e.stage === stage) approved = e.timestamp
+    }
+  }
+  // Official plan-approval-guard semantics: code-generation must not proceed
+  // before the plan is written and approved — an explicit approval (DECISION_RECORDED)
+  // is always required, and when the guard already blocked once, the approval must
+  // come after that block.
+  if (!approved) return false
+  if (!blocked) return true
+  return approved > blocked
+}
+
+// ==== M6i: deliver-stage-rules — memory rule layers for the directive ====
+
+export function rulesForStage(memoryFiles, stage) {
+  // memoryFiles: { org, team, project, phase } text contents (best-effort)
+  const rules = []
+  const layers = ['org', 'team', 'project', 'phase']
+  for (const layer of layers) {
+    const text = (memoryFiles && memoryFiles[layer]) || ''
+    for (const line of text.split('\n')) {
+      const m = line.match(/^[-*] (.+)$/)
+      if (m) rules.push(`${layer}: ${m[1].trim()}`)
+    }
+  }
+  return rules
+}
+
+// ==== M6j: graph drift check — persisted graph vs current static tables ====
+
+export function graphDriftCheck(graphJson, parsed) {
+  const issues = []
+  let graph = null
+  try { graph = JSON.parse(graphJson) } catch (e) { return { ok: false, issues: ['stage-graph.json is not valid JSON'] } }
+  if (!Array.isArray(graph)) return { ok: false, issues: ['stage-graph.json is not an array'] }
+  const graphStages = graph.map(g => g.slug)
+  const staticIds = STAGES.map(s => s.id)
+  const missing = staticIds.filter(id => !graphStages.includes(id))
+  if (missing.length) issues.push(`static stages missing from graph: ${missing.join(', ')}`)
+  const extra = graphStages.filter(id => !staticIds.includes(id))
+  if (extra.length) issues.push(`graph has unknown stages: ${extra.join(', ')}`)
+  for (const g of graph) {
+    const s = STAGES.find(x => x.id === g.slug)
+    if (s && s.phase !== g.phase) issues.push(`${g.slug}: phase mismatch (static ${s.phase} vs graph ${g.phase})`)
+  }
+  return { ok: issues.length === 0, issues, stages: graph.length }
+}
 // ==== stateEngine end ====

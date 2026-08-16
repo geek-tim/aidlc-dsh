@@ -1225,7 +1225,109 @@ function intentStatus(list, dirName) {
   const e = (list || []).find(x => x.dirName === dirName)
   return e ? e.status : null
 }
+
+// ==== M6a: state-transition-guard — explicit legal-transition check ====
+
+function transitionGuard(mark, action) {
+  const legal = {
+    'awaiting-approval': ['-'],
+    completed: ['-', '?', 'R'],
+    rejected: ['?'],
+    revised: ['R'],
+    skipped: ['-', 'R'],
+  }
+  const allowed = legal[action] || []
+  return { ok: allowed.includes(mark), allowed, action }
+}
+
+// ==== M6c: sensor routing for artifacts ====
+
+function sensorForArtifact(artifact) {
+  if (artifact === 'traceability.json') return 'traceability'
+  if (artifact === 'requirements' || artifact === 'unit-of-work' || artifact === 'unit-of-work-dependency' || artifact === 'intent-statement' || artifact === 'scope-document' || artifact === 'initiative-brief' || artifact === 'bolt-plan' || artifact === 'test-results' || artifact === 'quality-report') return 'required-sections'
+  return null
+}
+
+// ==== M6e: review-freeze check — REVIEW_FREEZE_BLOCKED without a later REVIEW_COMPLETED ====
+
+function reviewFreezeCheck(auditLines, stage) {
+  let freeze = null
+  let completed = null
+  for (const line of auditLines) {
+    let e = null
+    try { e = JSON.parse(line) } catch (err) { e = null }
+    if (e && e.eventType && e.timestamp) {
+      if (e.eventType === 'REVIEW_FREEZE_BLOCKED' && e.stage === stage) freeze = e.timestamp
+      if (e.eventType === 'REVIEW_COMPLETED' && e.stage === stage) completed = e.timestamp
+    }
+  }
+  if (!freeze) return { frozen: false }
+  return { frozen: !completed || completed <= freeze, freezeAt: freeze }
+}
+
+// ==== M6f: plan-approval-guard — code-generation needs an approved plan ====
+
+function planApprovalRequired(stage) {
+  return stage === 'code-generation'
+}
+
+function planApproved(auditLines, stage) {
+  let blocked = null
+  let approved = null
+  for (const line of auditLines) {
+    let e = null
+    try { e = JSON.parse(line) } catch (err) { e = null }
+    if (e && e.eventType && e.timestamp) {
+      if (e.eventType === 'PLAN_APPROVAL_BLOCKED' && e.stage === stage) blocked = e.timestamp
+      if (e.eventType === 'DECISION_RECORDED' && e.stage === stage) approved = e.timestamp
+    }
+  }
+  // Official plan-approval-guard semantics: code-generation must not proceed
+  // before the plan is written and approved — an explicit approval (DECISION_RECORDED)
+  // is always required, and when the guard already blocked once, the approval must
+  // come after that block.
+  if (!approved) return false
+  if (!blocked) return true
+  return approved > blocked
+}
+
+// ==== M6i: deliver-stage-rules — memory rule layers for the directive ====
+
+function rulesForStage(memoryFiles, stage) {
+  // memoryFiles: { org, team, project, phase } text contents (best-effort)
+  const rules = []
+  const layers = ['org', 'team', 'project', 'phase']
+  for (const layer of layers) {
+    const text = (memoryFiles && memoryFiles[layer]) || ''
+    for (const line of text.split('\n')) {
+      const m = line.match(/^[-*] (.+)$/)
+      if (m) rules.push(`${layer}: ${m[1].trim()}`)
+    }
+  }
+  return rules
+}
+
+// ==== M6j: graph drift check — persisted graph vs current static tables ====
+
+function graphDriftCheck(graphJson, parsed) {
+  const issues = []
+  let graph = null
+  try { graph = JSON.parse(graphJson) } catch (e) { return { ok: false, issues: ['stage-graph.json is not valid JSON'] } }
+  if (!Array.isArray(graph)) return { ok: false, issues: ['stage-graph.json is not an array'] }
+  const graphStages = graph.map(g => g.slug)
+  const staticIds = STAGES.map(s => s.id)
+  const missing = staticIds.filter(id => !graphStages.includes(id))
+  if (missing.length) issues.push(`static stages missing from graph: ${missing.join(', ')}`)
+  const extra = graphStages.filter(id => !staticIds.includes(id))
+  if (extra.length) issues.push(`graph has unknown stages: ${extra.join(', ')}`)
+  for (const g of graph) {
+    const s = STAGES.find(x => x.id === g.slug)
+    if (s && s.phase !== g.phase) issues.push(`${g.slug}: phase mismatch (static ${s.phase} vs graph ${g.phase})`)
+  }
+  return { ok: issues.length === 0, issues, stages: graph.length }
+}
 // ==== stateEngine end ====
+
 
 
 
@@ -1450,13 +1552,27 @@ function intentStatus(list, dirName) {
       async (args) => reportText(args.cwd || '.')))
 
     harness.registerTool(ctx, tool('aidlc_route',
-      'Engine routing (read-only): emit exactly one typed directive (run-stage/ask/print/complete/parked) for the next move. The conductor acts on the directive, then commits with aidlc_commit.',
+      'Engine routing (read-only): emit exactly one typed directive (run-stage/ask/print/complete/parked) with the stage rules bundle attached (deliver-stage-rules). The conductor acts on the directive, then commits with aidlc_commit.',
       { cwd: { type: 'string' } },
       async (args) => {
         const cwd = args.cwd || '.'
         const st = await readState(cwd)
         if (!st) return JSON.stringify({ kind: 'print', message: 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.' })
-        return JSON.stringify(routeDirective(st.parsed))
+        const directive = routeDirective(st.parsed)
+        // M6i: deliver-stage-rules — attach the memory rule bundle (best-effort)
+        if (directive.stage) {
+          const space = st.parsed.fields['Active Space'] || 'dev'
+          const mem = {}
+          for (const [layer, name] of [['org', 'org.md'], ['team', 'team.md'], ['project', 'project.md'], ['phase', `phases/${st.parsed.phases && st.parsed.phases[phaseLabel(stageOf(directive.stage))] || ''}.md`]]) {
+            try {
+              const target = await fs.resolve(`${memoryDir(space)}/${name}`, { cwd })
+              const info = await fs.stat(target)
+              if (info) mem[layer] = await fs.readText(target)
+            } catch (e) { /* layer absent */ }
+          }
+          directive.rules = rulesForStage(mem, directive.stage)
+        }
+        return JSON.stringify(directive)
       }))
 
     harness.registerTool(ctx, tool('aidlc_commit',
@@ -1466,6 +1582,11 @@ function intentStatus(list, dirName) {
         const cwd = args.cwd || '.'
         const st = await readState(cwd)
         if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        // M6a: explicit transition guard (state-transition-guard hook equivalent)
+        const guard = transitionGuard(st.parsed.checkboxes[args.stage], args.result)
+        if (!guard.ok) {
+          return `BLOCKED: ${args.stage} cannot transition [${st.parsed.checkboxes[args.stage]}] via ${args.result} (allowed: ${guard.allowed.join(', ') || 'none'}).`
+        }
         if ((args.result === 'completed' || args.result === 'rejected') && hasGate(args.stage)) {
           const auditLines = await readAuditLines(cwd)
           if (!hasHumanTurnSince(auditLines, args.stage)) {
@@ -1476,6 +1597,16 @@ function intentStatus(list, dirName) {
           })
           if (requested && !hasFreshReview(auditLines, args.stage)) {
             return `BLOCKED: ${args.stage} was review-requested but has no REVIEW_COMPLETED after the latest STAGE_STARTED — complete a review round first (freshness guard).`
+          }
+          // M6e: review-freeze — a freeze without a later completion blocks the commit
+          const freeze = reviewFreezeCheck(auditLines, args.stage)
+          if (freeze.frozen) {
+            return `BLOCKED: ${args.stage} is frozen (REVIEW_FREEZE_BLOCKED without a later REVIEW_COMPLETED) — resolve the freeze first.`
+          }
+          // M6f: plan-approval guard — code-generation needs an approved plan
+          if (args.result === 'completed' && planApprovalRequired(args.stage) && !planApproved(auditLines, args.stage)) {
+            await appendAudit(cwd, 'PLAN_APPROVAL_BLOCKED', { stage: args.stage })
+            return `BLOCKED: ${args.stage} needs an approved plan — record the plan decision (aidlc_questions approve / DECISION_RECORDED) first (PLAN_APPROVAL_BLOCKED).`
           }
         }
         const out = reportTransition(st.text, st.parsed, { stage: args.stage, result: args.result, reason: args.reason })
@@ -1520,7 +1651,19 @@ function intentStatus(list, dirName) {
         await fs.writeText(target, String(args.text).replace(/\\n/g, '\n') + (String(args.text).endsWith('\n') ? '' : '\n'))
         const event = info ? 'ARTIFACT_UPDATED' : 'ARTIFACT_CREATED'
         await appendAudit(cwd, event, { stage: args.stage, artifact: args.artifact, path: file })
-        return `${event}: ${file}`
+        // M6c: run-sensors — auto-run the artifact's declared sensor after writing
+        const sensor = sensorForArtifact(args.artifact)
+        if (sensor) {
+          const written = await fs.readText(target)
+          if (sensor === 'traceability') {
+            const r = traceabilityCheck(written)
+            await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, reason: r.reason, auto: true })
+          } else {
+            const r = requiredSectionsCheck(written, args.artifact)
+            await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, h2_count: r.h2_count, edge_block: r.edge_block, auto: true })
+          }
+        }
+        return `${event}: ${file}${sensor ? ` (auto-sensor: ${sensor})` : ''}`
       }))
 
     harness.registerTool(ctx, tool('aidlc_sensor',
@@ -1738,7 +1881,7 @@ function intentStatus(list, dirName) {
       }))
 
     harness.registerTool(ctx, tool('aidlc_doctor',
-      'State consistency diagnosis: state version guard, checkbox legality, current-stage sanity, scope validity, gate-artifact completeness vs Verified phases. Read-only.',
+      'State consistency diagnosis: state version guard, checkbox legality, current-stage sanity, scope validity, gate-artifact completeness vs Verified phases, persisted stage-graph drift. Read-only.',
       { cwd: { type: 'string' } },
       async (args) => {
         const cwd = args.cwd || '.'
@@ -1754,9 +1897,18 @@ function intentStatus(list, dirName) {
           } catch (e) { artifacts[phase] = [] }
         }
         const r = doctorReport(st.text, st.parsed, { artifacts })
-        return r.ok
+        const issues = r.issues.slice()
+        // M6j: graph drift — persisted stage-graph.json vs static tables
+        const graphFile = graphJsonPath()
+        const graphTarget = await fs.resolve(graphFile, { cwd })
+        const graphInfo = await fs.stat(graphTarget)
+        if (graphInfo) {
+          const gd = graphDriftCheck(await fs.readText(graphTarget), st.parsed)
+          if (!gd.ok) issues.push(`stage-graph.json drift: ${gd.issues.join('; ')}`)
+        }
+        return issues.length === 0
           ? `DOCTOR_OK: state consistent (version=${r.version})`
-          : `DOCTOR_ISSUES (${r.issues.length}):\n- ${r.issues.join('\n- ')}`
+          : `DOCTOR_ISSUES (${issues.length}):\n- ${issues.join('\n- ')}`
       }))
 
     harness.registerTool(ctx, tool('aidlc_version',
