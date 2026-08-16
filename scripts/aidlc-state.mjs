@@ -1622,6 +1622,40 @@ export function codekbEntry({ path, type, summary, stage }) {
   return `- \`${path}\` (${type}) — ${summary}${stage ? ` [stage: ${stage}]` : ''}`
 }
 
+/** <space>/codekb/<repo>/link.json — the workspace-directory link manifest. */
+export function codekbLinkPath(space, repo) { return `${codekbDir(space, repo)}/link.json` }
+
+/** Parse a link manifest {repo, source, linked_at, depth}. */
+export function parseCodekbLink(text) {
+  let obj = null
+  try { obj = JSON.parse(String(text || '')) } catch (e) { return { ok: false, error: `invalid link.json: ${e.message}` } }
+  if (!obj || typeof obj.repo !== 'string' || !obj.repo) return { ok: false, error: 'link.json missing repo' }
+  if (typeof obj.source !== 'string' || !obj.source) return { ok: false, error: 'link.json missing source' }
+  return { ok: true, repo: obj.repo, source: obj.source, depth: typeof obj.depth === 'number' ? obj.depth : 3, linked_at: obj.linked_at || '' }
+}
+
+/**
+ * One-line repo summary for the RE-stage "which repos to access" decision:
+ * `repo -> source (N entries, linked <date>)`. Pure; entries is the index
+ * line count or 0 when unknown.
+ */
+export function codekbReposSummary(links) {
+  return (links || []).map(l => `${l.repo} -> ${l.source} (${l.entries || 0} entries, linked ${(l.linked_at || '').slice(0, 10) || '?'})`)
+}
+
+/**
+ * Recursion guard for directory scanning: skip VCS/dependency/build dirs.
+ * Pure predicate used by the host scanner.
+ */
+export function codekbSkipDir(name) {
+  return ['.git', '.hg', '.svn', 'node_modules', 'dist', 'build', '.next', '.turbo', 'coverage', '.venv', 'venv', '__pycache__'].includes(name)
+}
+
+/** Whether a file name looks indexable (source code / docs / manifests). */
+export function codekbIndexable(name) {
+  return /\.(ts|tsx|js|jsx|mjs|cjs|py|java|go|rs|rb|php|cs|c|h|cpp|kt|swift|md|json|yaml|yml|toml|xml|sh|sql|tf|vue|svelte)$/i.test(name)
+}
+
 // ==== M8d: state fork / merge ====
 
 export function forkStatePatch(text, parsed, label) {

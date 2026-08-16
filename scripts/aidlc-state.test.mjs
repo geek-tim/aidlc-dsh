@@ -527,7 +527,7 @@ check('depth guidance minimal', dg.depth === 'minimal' && dg.stage === 'requirem
 check('depth guidance fallback', depthGuidance('bogus', 'x').depth === 'standard')
 
 // ── A2: runtime summary / memory headings / deep graph ────────────────────────
-import { parseMemoryHeadings, fireId, runtimeStageRow, runtimeGraphFull, durationMinutes, runtimeSummary, renderSummary, findTsconfig, typeCheckPlan, typeCheckCheck, completedStateOverlay, runtimeSummaryWithOverlay, memoryEmptyStages, sensorBudgetExceeded, reusableArtifacts, parsePluginManifestJson, parsePluginContribution, pluginNamespaceViolations, composePlugins } from './aidlc-state.mjs'
+import { parseMemoryHeadings, fireId, runtimeStageRow, runtimeGraphFull, durationMinutes, runtimeSummary, renderSummary, findTsconfig, typeCheckPlan, typeCheckCheck, completedStateOverlay, runtimeSummaryWithOverlay, memoryEmptyStages, sensorBudgetExceeded, reusableArtifacts, parsePluginManifestJson, parsePluginContribution, pluginNamespaceViolations, composePlugins, parseCodekbLink, codekbReposSummary, codekbSkipDir, codekbIndexable } from './aidlc-state.mjs'
 
 const mem = parseMemoryHeadings('## Interpretations\n- note A\n\n## Deviations\n- dev B\n<!-- comment -->\n\n## Tradeoffs\n> quote only\n- trade C\n\n## Open questions\n- q D\n')
 check('memory headings counts', mem.interpretations === 1 && mem.deviations === 1 && mem.tradeoffs === 1 && mem.open_questions === 1 && mem.total === 4)
@@ -642,6 +642,17 @@ const badNs = composePlugins([{ name: 'p1', manifest: { dependencies: ['core'] }
 check('compose namespace violation fails', badNs.ok === false && badNs.errors.some(e => e.includes('reserved core- prefix')))
 const unknownTarget = composePlugins([{ name: 'p1', manifest: { dependencies: ['core'] }, stages: [], contributions: [{ target: 'nope-stage', bundle: 'p1', adds: {}, fragments: [] }] }])
 check('compose unknown target fails', unknownTarget.ok === false && unknownTarget.errors.some(e => e.includes('unknown stage nope-stage')))
+
+// ── D3: codekb workspace-directory links ──────────────────────────────────────
+const linkText = JSON.stringify({ repo: 'app', source: 'src/core', depth: 3, linked_at: '2026-08-16T10:00:00Z' })
+const lk = parseCodekbLink(linkText)
+check('codekb link parsed', lk.ok && lk.repo === 'app' && lk.source === 'src/core' && lk.depth === 3)
+check('codekb link defaults depth', parseCodekbLink('{"repo":"r","source":"s"}').depth === 3)
+check('codekb link bad json', parseCodekbLink('nope').ok === false)
+check('codekb link missing source', parseCodekbLink('{"repo":"r"}').ok === false)
+check('codekb repos summary', JSON.stringify(codekbReposSummary([{ repo: 'app', source: 'src', entries: 5, linked_at: '2026-08-16T00:00:00Z' }])) === '["app -> src (5 entries, linked 2026-08-16)"]')
+check('codekb skip dirs', codekbSkipDir('node_modules') === true && codekbSkipDir('src') === false && codekbSkipDir('.git') === true)
+check('codekb indexable', codekbIndexable('a.ts') === true && codekbIndexable('a.png') === false && codekbIndexable('README.md') === true)
 
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

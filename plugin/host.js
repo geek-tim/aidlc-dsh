@@ -1625,6 +1625,40 @@ function codekbEntry({ path, type, summary, stage }) {
   return `- \`${path}\` (${type}) — ${summary}${stage ? ` [stage: ${stage}]` : ''}`
 }
 
+/** <space>/codekb/<repo>/link.json — the workspace-directory link manifest. */
+function codekbLinkPath(space, repo) { return `${codekbDir(space, repo)}/link.json` }
+
+/** Parse a link manifest {repo, source, linked_at, depth}. */
+function parseCodekbLink(text) {
+  let obj = null
+  try { obj = JSON.parse(String(text || '')) } catch (e) { return { ok: false, error: `invalid link.json: ${e.message}` } }
+  if (!obj || typeof obj.repo !== 'string' || !obj.repo) return { ok: false, error: 'link.json missing repo' }
+  if (typeof obj.source !== 'string' || !obj.source) return { ok: false, error: 'link.json missing source' }
+  return { ok: true, repo: obj.repo, source: obj.source, depth: typeof obj.depth === 'number' ? obj.depth : 3, linked_at: obj.linked_at || '' }
+}
+
+/**
+ * One-line repo summary for the RE-stage "which repos to access" decision:
+ * `repo -> source (N entries, linked <date>)`. Pure; entries is the index
+ * line count or 0 when unknown.
+ */
+function codekbReposSummary(links) {
+  return (links || []).map(l => `${l.repo} -> ${l.source} (${l.entries || 0} entries, linked ${(l.linked_at || '').slice(0, 10) || '?'})`)
+}
+
+/**
+ * Recursion guard for directory scanning: skip VCS/dependency/build dirs.
+ * Pure predicate used by the host scanner.
+ */
+function codekbSkipDir(name) {
+  return ['.git', '.hg', '.svn', 'node_modules', 'dist', 'build', '.next', '.turbo', 'coverage', '.venv', 'venv', '__pycache__'].includes(name)
+}
+
+/** Whether a file name looks indexable (source code / docs / manifests). */
+function codekbIndexable(name) {
+  return /\.(ts|tsx|js|jsx|mjs|cjs|py|java|go|rs|rb|php|cs|c|h|cpp|kt|swift|md|json|yaml|yml|toml|xml|sh|sql|tf|vue|svelte)$/i.test(name)
+}
+
 // ==== M8d: state fork / merge ====
 
 function forkStatePatch(text, parsed, label) {
@@ -2331,7 +2365,7 @@ function composePlugins(plugins, opts = {}) {
     stage_count: STAGES.length + newStages.length,
   }
 }
-// ==== stateEngine end ====// ==== stateEngine end ====// ==== stateEngine end ====// ==== stateEngine end ====
+// ==== stateEngine end ====// ==== stateEngine end ====// ==== stateEngine end ====// ==== stateEngine end ====// ==== stateEngine end ====
 
 
 
@@ -3620,24 +3654,97 @@ function composePlugins(plugins, opts = {}) {
     // ── M8c: codekb — brownfield knowledge base ────────────────────────────────
 
     harness.registerTool(ctx, tool('aidlc_codekb',
-      'codekb (brownfield KB): index <repo> <files> writes <space>/codekb/<repo>/index.md entries; query <repo> <term> greps the index (reverse-engineering stage support).',
-      { action: { type: 'string', required: true }, repo: { type: 'string', required: true }, files: { type: 'string' }, term: { type: 'string' }, cwd: { type: 'string' } },
+      'codekb (brownfield KB): link <repo> <dir> links a workspace directory as the repo source (writes <space>/codekb/<repo>/link.json); index <repo> [files] scans the linked source dir recursively (skip .git/node_modules/dist, depth 3) or appends explicit files; query <repo> <term> greps the index and prints real source paths; unlink <repo> drops the link (keeps index); repos lists all linked repos for the RE-stage access decision.',
+      { action: { type: 'string', required: true }, repo: { type: 'string', required: true }, files: { type: 'string' }, term: { type: 'string' }, depth: { type: 'number' }, cwd: { type: 'string' } },
       async (args) => {
         const cwd = args.cwd || '.'
         const st = await readState(cwd)
         if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
         const space = st.parsed.fields['Active Space'] || 'dev'
-        const dir = codekbDir(space, args.repo)
-        const indexPath = codekbIndexPath(space, args.repo)
+        const repo = args.repo
+        const dir = codekbDir(space, repo)
+        const indexPath = codekbIndexPath(space, repo)
+        const linkPath = codekbLinkPath(space, repo)
         const idxTarget = await fs.resolve(indexPath, { cwd })
+        const linkTarget = await fs.resolve(linkPath, { cwd })
+        if (args.action === 'link') {
+          if (!args.files) return 'link requires files (the workspace source dir, e.g. src/core)'
+          const source = args.files
+          const srcTarget = await fs.resolve(source, { cwd })
+          const srcInfo = await fs.stat(srcTarget)
+          if (!srcInfo || srcInfo.type !== 'directory') return `NO_DIR: ${source} is not a directory under the workspace`
+          const depth = typeof args.depth === 'number' ? Math.max(1, Math.min(10, args.depth)) : 3
+          const manifest = { repo, source, depth, linked_at: new Date().toISOString() }
+          await fs.writeText(linkTarget, JSON.stringify(manifest, null, 2) + '\n')
+          await appendAudit(cwd, 'ARTIFACT_CREATED', { artifact: 'codekb-link', path: linkPath, repo })
+          return `CODEKB_LINKED: ${repo} -> ${source} (depth=${depth}) — run aidlc_codekb index ${repo} to scan`
+        }
+        if (args.action === 'unlink') {
+          const linkInfo = await fs.stat(linkTarget)
+          if (!linkInfo) return `NO_LINK: ${repo}`
+          await fs.writeText(linkTarget, '')
+          await appendAudit(cwd, 'ARTIFACT_UPDATED', { artifact: 'codekb-link', path: linkPath, repo })
+          return `CODEKB_UNLINKED: ${repo} (index kept)`
+        }
+        if (args.action === 'repos') {
+          // list every linked repo under this space's codekb dir
+          const out = []
+          try {
+            const codekbRoot = await fs.resolve(`aidlc/spaces/${space}/codekb`, { cwd })
+            const entries = await fs.listDir(codekbRoot)
+            for (const e of entries.filter(x => x.type === 'directory' || x.type === 'dir')) {
+              try {
+                const lt = await fs.resolve(`${codekbDir(space, e.name)}/link.json`, { cwd })
+                const li = await fs.stat(lt)
+                if (!li) continue
+                const lk = parseCodekbLink(await fs.readText(lt))
+                if (!lk.ok) continue
+                const idxInfo = await fs.stat(await fs.resolve(codekbIndexPath(space, e.name), { cwd }))
+                const entries2 = idxInfo ? (await fs.readText(await fs.resolve(codekbIndexPath(space, e.name), { cwd }))).split('\n').filter(l => l.trim().startsWith('- `')).length : 0
+                out.push({ repo: e.name, source: lk.source, entries: entries2, linked_at: lk.linked_at })
+              } catch (err) { /* skip broken link */ }
+            }
+          } catch (e) { /* no codekb dir yet */ }
+          const lines = codekbReposSummary(out)
+          return lines.length ? `CODEKB_REPOS (${lines.length}):\n${lines.join('\n')}` : 'CODEKB_REPOS: none — link a workspace dir with aidlc_codekb link <repo> <dir>'
+        }
         if (args.action === 'index') {
-          if (!args.files) return 'index requires files (comma-separated paths)'
+          // D3: linked-dir recursive scan when no explicit files given
+          if (!args.files) {
+            const linkInfo = await fs.stat(linkTarget)
+            if (!linkInfo) return 'index without files requires a linked repo — run aidlc_codekb link <repo> <dir> first'
+            const lk = parseCodekbLink(await fs.readText(linkTarget))
+            if (!lk.ok) return `LINK_INVALID: ${lk.error}`
+            const srcRoot = await fs.resolve(lk.source, { cwd })
+            const collected = []
+            const walk = async (relDir, depthLeft) => {
+              if (depthLeft <= 0) return
+              let entries = []
+              try { entries = await fs.listDir(await fs.resolve(relDir, { cwd })) } catch (e) { return }
+              for (const e of entries) {
+                if (e.type === 'directory' || e.type === 'dir') {
+                  if (codekbSkipDir(e.name)) continue
+                  await walk(`${relDir}/${e.name}`, depthLeft - 1)
+                } else if (e.type === 'file' && codekbIndexable(e.name)) {
+                  collected.push(`${relDir}/${e.name}`)
+                }
+              }
+            }
+            await walk(lk.source, lk.depth)
+            if (collected.length === 0) return `CODEKB_NO_FILES: nothing indexable under ${lk.source}`
+            const idxInfo = await fs.stat(idxTarget)
+            const prev = idxInfo ? (await fs.readText(idxTarget)).replace(/\n?$/, '\n') : `# codekb ${repo} (linked: ${lk.source})\n\n`
+            const lines = collected.map(f => codekbEntry({ path: f, type: f.includes('.') ? f.split('.').pop() : 'file', summary: `linked source ${lk.source}`, stage: st.parsed.fields['Current Stage'] || '' }))
+            await fs.writeText(idxTarget, prev + lines.join('\n') + '\n')
+            await appendAudit(cwd, 'ARTIFACT_CREATED', { artifact: 'codekb-index', path: indexPath, repo })
+            return `CODEKB_INDEXED: ${indexPath} (${collected.length} entries from ${lk.source})`
+          }
           const idxInfo = await fs.stat(idxTarget)
-          const prev = idxInfo ? (await fs.readText(idxTarget)).replace(/\n?$/, '\n') : `# codekb ${args.repo}\n\n`
+          const prev = idxInfo ? (await fs.readText(idxTarget)).replace(/\n?$/, '\n') : `# codekb ${repo}\n\n`
           const files = args.files.split(',').map(s => s.trim()).filter(Boolean)
           const lines = files.map(f => codekbEntry({ path: f, type: f.includes('.') ? f.split('.').pop() : 'file', summary: `indexed at ${new Date().toISOString().slice(0, 10)}`, stage: st.parsed.fields['Current Stage'] || '' }))
           await fs.writeText(idxTarget, prev + lines.join('\n') + '\n')
-          await appendAudit(cwd, 'ARTIFACT_CREATED', { artifact: 'codekb-index', path: indexPath, repo: args.repo })
+          await appendAudit(cwd, 'ARTIFACT_CREATED', { artifact: 'codekb-index', path: indexPath, repo })
           return `CODEKB_INDEXED: ${indexPath} (${files.length} entries)`
         }
         if (args.action === 'query') {
@@ -3646,9 +3753,25 @@ function composePlugins(plugins, opts = {}) {
           if (!idxInfo) return `NO_INDEX: ${indexPath}`
           const text = await fs.readText(idxTarget)
           const hits = text.split('\n').filter(l => l.toLowerCase().includes(args.term.toLowerCase()))
-          return hits.length ? `CODEKB_HITS (${hits.length}):\n${hits.join('\n')}` : `CODEKB_NO_HITS: ${args.term}`
+          if (!hits.length) return `CODEKB_NO_HITS: ${args.term}`
+          // D3: attach the real source path when a link exists
+          let sourcePrefix = null
+          const linkInfo = await fs.stat(linkTarget)
+          if (linkInfo) {
+            const lk = parseCodekbLink(await fs.readText(linkTarget))
+            if (lk.ok) sourcePrefix = lk.source
+          }
+          const rendered = hits.map(l => {
+            const m = l.match(/^- `([^`]+)`/)
+            if (!m) return l
+            // D3 fix: scan entries already carry the linked-source prefix — only
+            // prepend it when the entry path does not already start with it
+            const readPath = sourcePrefix && !m[1].startsWith(sourcePrefix + '/') ? `${sourcePrefix}/${m[1]}` : m[1]
+            return `${l}  [read: ${readPath}]`
+          })
+          return `CODEKB_HITS (${hits.length}):\n${rendered.join('\n')}`
         }
-        return `unknown action ${args.action} (index|query)`
+        return `unknown action ${args.action} (link|unlink|repos|index|query)`
       }))
 
     // ── A1: runtime summary + read-only session skills (official aidlc-runtime.ts) ──
