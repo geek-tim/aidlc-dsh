@@ -405,5 +405,67 @@ const gdBad = graphDriftCheck(JSON.stringify([{ slug: 'nope', phase: 'ideation' 
 check('graphDrift flags missing+extra', gdBad.ok === false && gdBad.issues.length >= 2)
 check('graphDrift invalid json', graphDriftCheck('{oops', parseState(state)).ok === false)
 
+// ── M7a: ARS compose ─────────────────────────────────────────────────────────
+import { arsBand, computeArs, recomposeText, boltHoldPatch, boltReleasePatch, boltStatus, mobContributionPath, mobMergeContributions, worktreeVerify } from './aidlc-state.mjs'
+
+check('arsBand LOW/MED/HIGH', arsBand(0.1) === 'LOW' && arsBand(0.5) === 'MED' && arsBand(0.9) === 'HIGH')
+const arsLow = computeArs({ iae: 0.1, csu: 0.1, ve: 0.1, r: 0.1, ua: 0.1 })
+check('ars low composite Near-direct', arsLow.total === 10 && arsLow.composite_band === 'Near-direct')
+check('ars low: core EXECUTE', arsLow.grid.find(g => g.stage === 'code-generation').decision === 'EXECUTE')
+check('ars low: structural SKIP', arsLow.grid.find(g => g.stage === 'units-generation').decision === 'SKIP')
+check('ars low: market-research SKIP (iae 0.1 <= 0.2)', arsLow.grid.find(g => g.stage === 'market-research').decision === 'SKIP')
+check('ars low: initialization EXECUTE', arsLow.grid.find(g => g.stage === 'workspace-scaffold').decision === 'EXECUTE')
+const arsHi = computeArs({ iae: 0.9, csu: 0.1, ve: 0.1, r: 0.1, ua: 0.1 })
+check('ars hi: market-research EXECUTE (iae 0.9 > 0.2)', arsHi.grid.find(g => g.stage === 'market-research').decision === 'EXECUTE')
+check('ars hi composite band', arsHi.total === 26 && arsHi.composite_band === 'Focused')
+let arsThrew = false
+try { computeArs({ iae: 0.123, csu: 0.1, ve: 0.1, r: 0.1, ua: 0.1 }) } catch (e) { arsThrew = true }
+check('ars rejects >2 decimals', arsThrew === true)
+const arsGate = computeArs({ iae: 0, csu: 0, ve: 0, r: 0, ua: 0 })
+check('ars phase-gate folds when phase inactive', arsGate.grid.find(g => g.stage === 'approval-handoff').decision === 'SKIP')
+const arsGateActive = computeArs({ iae: 0.9, csu: 0.9, ve: 0.9, r: 0.9, ua: 0.9 })
+check('ars phase-gate EXECUTE when phase active', arsGateActive.grid.find(g => g.stage === 'approval-handoff').decision === 'EXECUTE')
+const arsDone = computeArs({ iae: 0.1, csu: 0.1, ve: 0.1, r: 0.1, ua: 0.1 }, { completed: ['reverse-engineering'] })
+check('ars completed overrides screen', arsDone.grid.find(g => g.stage === 'reverse-engineering').decision === 'COMPLETED')
+const arsGreen = computeArs({ iae: 0.9, csu: 0.9, ve: 0.9, r: 0.9, ua: 0.9 }, { projectType: 'greenfield' })
+check('ars greenfield skips brownfield-only RE', arsGreen.grid.find(g => g.stage === 'reverse-engineering').decision === 'SKIP')
+check('ars summary format', /stages EXECUTE \/ .* SKIP/.test(arsHi.summary))
+
+const recomposed = recomposeText(state, parseState(state), { 'market-research': 'SKIP', 'scope-definition': 'EXECUTE' })
+const reParsed = parseState(recomposed)
+check('recompose flips pending to SKIP [S]', reParsed.checkboxes['market-research'] === 'S')
+check('recompose keeps pending EXECUTE [ ]', reParsed.checkboxes['scope-definition'] === ' ')
+check('recompose untouched completed', reParsed.checkboxes['state-init'] === ' ')
+
+// ── M7b: Bolt state machine ──────────────────────────────────────────────────
+const held = boltHoldPatch(state, parseState(state), 'bolt-1')
+const heldParsed = parseState(held.text)
+check('boltHoldPatch inserts Merge-Held true', heldParsed.fields['Merge-Held'] === 'true')
+const held2 = boltHoldPatch(held.text, heldParsed, 'bolt-1')
+check('boltHoldPatch idempotent', held2.already === true)
+const released = boltReleasePatch(held.text, heldParsed)
+check('boltReleasePatch clears Merge-Held', parseState(released.text).fields['Merge-Held'] === undefined)
+const released2 = boltReleasePatch(state, parseState(state))
+check('boltReleasePatch idempotent unheld', released2.already === true)
+const bs = boltStatus(parseState(state), { walkingSkeleton: true })
+check('boltStatus flags', bs.walking_skeleton === true && bs.merge_held === false && bs.autonomy === 'unset')
+
+// ── M7c: mob parallel ────────────────────────────────────────────────────────
+check('mob path shape', mobContributionPath('rec', 'user-stories', 'lead') === 'rec/inception/user-stories-mob/lead.md')
+const mergedMob = mobMergeContributions([{ role: 'lead', text: 'draft' }, { role: 'design', text: 'polish' }])
+check('mob merge has both roles', mergedMob.includes('## lead') && mergedMob.includes('## design') && mergedMob.includes('draft') && mergedMob.includes('polish'))
+
+// ── M7f: worktree verify ─────────────────────────────────────────────────────
+const wta = [JSON.stringify({ eventType: 'WORKTREE_CREATED', timestamp: new Date().toISOString(), name: 'bolt-a' })]
+check('worktreeVerify match', worktreeVerify(wta, 'WORKTREE_CREATED', 'bolt-a').verified === true)
+check('worktreeVerify absent', worktreeVerify(wta, 'WORKTREE_MERGED', 'bolt-a').reason === 'absent')
+check('worktreeVerify invalid event', worktreeVerify(wta, 'NOPE', 'bolt-a').reason === 'invalid event NOPE')
+const wtOld = [JSON.stringify({ eventType: 'WORKTREE_CREATED', timestamp: new Date(Date.now() - 120000).toISOString(), name: 'bolt-a' })]
+check('worktreeVerify stale', worktreeVerify(wtOld, 'WORKTREE_CREATED', 'bolt-a', 60).reason.startsWith('stale'))
+
+// ── M7d: 5-layer rules ───────────────────────────────────────────────────────
+const rules5 = rulesForStage({ org: '- o', team: '- t', project: '- p', phase: '- ph', stage: '- s' }, 'intent-capture')
+check('rulesForStage 5 layers ordered', rules5.length === 5 && rules5[0] === 'org: o' && rules5[4] === 'stage: s')
+
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

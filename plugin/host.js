@@ -1291,21 +1291,7 @@ function planApproved(auditLines, stage) {
   return approved > blocked
 }
 
-// ==== M6i: deliver-stage-rules — memory rule layers for the directive ====
-
-function rulesForStage(memoryFiles, stage) {
-  // memoryFiles: { org, team, project, phase } text contents (best-effort)
-  const rules = []
-  const layers = ['org', 'team', 'project', 'phase']
-  for (const layer of layers) {
-    const text = (memoryFiles && memoryFiles[layer]) || ''
-    for (const line of text.split('\n')) {
-      const m = line.match(/^[-*] (.+)$/)
-      if (m) rules.push(`${layer}: ${m[1].trim()}`)
-    }
-  }
-  return rules
-}
+// ==== M6i: deliver-stage-rules — memory rule layers (superseded by M7d 5-layer version below) ====
 
 // ==== M6j: graph drift check — persisted graph vs current static tables ====
 
@@ -1325,6 +1311,243 @@ function graphDriftCheck(graphJson, parsed) {
     if (s && s.phase !== g.phase) issues.push(`${g.slug}: phase mismatch (static ${s.phase} vs graph ${g.phase})`)
   }
   return { ok: issues.length === 0, issues, stages: graph.length }
+}
+
+// ==== M7a: ARS compose — deterministic ARS arithmetic (official ars-priors) ====
+
+const ARS_COMPONENTS = ['iae', 'csu', 've', 'r', 'ua']
+
+/** Official ars-priors.json (schemaVersion 1) — weights, bands, EV thresholds, per-stage cost priors. */
+const ARS_PRIORS = {
+  weights: { iae: 0.2, csu: 0.3, ve: 0.25, r: 0.15, ua: 0.1 },
+  componentInfo: {
+    iae: 'Intent Ambiguity', csu: 'Codebase Structural Uncertainty', ve: 'Verification Entropy',
+    r: 'Risk / Blast Radius', ua: 'Unresolved Assumptions',
+  },
+  componentBands: { lowMax: 0.3, medMax: 0.7 },
+  compositeBands: [
+    { min: 0, max: 20, label: 'Near-direct', shape: 'Near-direct implementation' },
+    { min: 21, max: 40, label: 'Focused', shape: 'Focused workflow' },
+    { min: 41, max: 60, label: 'Standard', shape: 'Standard workflow' },
+    { min: 61, max: 80, label: 'Comprehensive', shape: 'Comprehensive workflow' },
+    { min: 81, max: 100, label: 'Full ceremony', shape: 'Full ceremony' },
+  ],
+  evThresholds: { '1': 0, '2': 0.2, '3': 0.3, '4': 0.4, '5': 0.5 },
+  stages: {
+    'workspace-scaffold': { targets: [], cost: null, role: 'initialization' },
+    'workspace-detection': { targets: [], cost: null, role: 'initialization' },
+    'state-init': { targets: [], cost: null, role: 'initialization' },
+    'intent-capture': { targets: ['iae', 'ua'], cost: 1 },
+    'market-research': { targets: ['iae'], cost: 2 },
+    'feasibility': { targets: ['csu', 'r', 'ua'], cost: 3 },
+    'scope-definition': { targets: ['iae', 'ua'], cost: 1 },
+    'team-formation': { targets: ['ua'], cost: 2 },
+    'rough-mockups': { targets: ['iae', 'ua'], cost: 2 },
+    'approval-handoff': { targets: [], cost: 1, role: 'phase-gate' },
+    'reverse-engineering': { targets: ['csu'], cost: 4, projectTypes: ['brownfield'] },
+    'practices-discovery': { targets: ['ve'], cost: 2 },
+    'requirements-analysis': { targets: ['iae', 'ua'], cost: 3 },
+    'user-stories': { targets: ['iae'], cost: 3 },
+    'refined-mockups': { targets: ['iae'], cost: 3 },
+    'domain-design': { targets: ['csu', 'r'], cost: 4 },
+    'units-generation': { targets: [], cost: 3, role: 'structural' },
+    'contract-design': { targets: [], cost: 4, role: 'structural' },
+    'delivery-planning': { targets: [], cost: 3, role: 'structural' },
+    'functional-design': { targets: ['csu'], cost: 4 },
+    'nfr-requirements': { targets: ['ve', 'r'], cost: 4 },
+    'nfr-design': { targets: ['ve', 'r'], cost: 4 },
+    'infrastructure-design': { targets: ['csu', 'r'], cost: 4 },
+    'code-generation': { targets: [], cost: 5, role: 'core' },
+    'build-and-test': { targets: ['ve'], cost: 4, role: 'core' },
+    'ci-pipeline': { targets: ['ve'], cost: 3 },
+    'deployment-pipeline': { targets: ['r'], cost: 5 },
+    'environment-provisioning': { targets: ['r'], cost: 5 },
+    'deployment-execution': { targets: ['r'], cost: 5 },
+    'observability-setup': { targets: ['ve'], cost: 5 },
+    'incident-response': { targets: ['r'], cost: null },
+    'performance-validation': { targets: ['ve', 'r'], cost: 5 },
+    'feedback-optimization': { targets: ['ve'], cost: null },
+  },
+}
+
+/** Component band: LOW < 0.3, MED < 0.7, else HIGH. */
+function arsBand(v) {
+  return v < ARS_PRIORS.componentBands.lowMax ? 'LOW' : v < ARS_PRIORS.componentBands.medMax ? 'MED' : 'HIGH'
+}
+
+/**
+ * Official computeArs: weighted composite (0-100) + band label, then the
+ * per-stage EV screen against the cost-prior table with phase-gate folding and
+ * COMPLETED override. Pure; throws on out-of-range or >2-decimal scores.
+ */
+function computeArs(scores, opts = {}) {
+  for (const c of ARS_COMPONENTS) {
+    const v = scores[c]
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1) {
+      throw new Error(`--${c} must be a number in [0.00, 1.00] (got ${String(v)}).`)
+    }
+    if (Number(v.toFixed(2)) !== v) {
+      throw new Error(`--${c} must have at most two decimals (got ${String(v)}).`)
+    }
+  }
+  const completedSet = new Set(opts.completed || [])
+  const projectType = opts.projectType
+  const components = {}
+  for (const c of ARS_COMPONENTS) {
+    components[c] = { name: ARS_PRIORS.componentInfo[c], score: scores[c], band: arsBand(scores[c]) }
+  }
+  const raw = 100 * ARS_COMPONENTS.reduce((acc, c) => acc + ARS_PRIORS.weights[c] * scores[c], 0)
+  const total = Math.round(raw)
+  const compositeBand = ARS_PRIORS.compositeBands.find(b => total >= b.min && total <= b.max)
+  if (!compositeBand) throw new Error(`composite ${total} falls outside the compositeBands coverage.`)
+
+  const decisionOf = new Map()
+  const deferred = []
+  for (const s of STAGES) {
+    const p = ARS_PRIORS.stages[s.id]
+    if (completedSet.has(s.id)) {
+      decisionOf.set(s.id, 'COMPLETED')
+    } else if (projectType && p && p.projectTypes && !p.projectTypes.includes(projectType)) {
+      decisionOf.set(s.id, 'SKIP')
+    } else if (p && p.role === 'phase-gate') {
+      deferred.push(s)
+    } else if (p && (p.role === 'initialization' || p.role === 'core')) {
+      decisionOf.set(s.id, 'EXECUTE')
+    } else if (!p || p.role === 'structural' || p.cost === null) {
+      decisionOf.set(s.id, 'SKIP')
+    } else {
+      const maxTarget = p.targets.length > 0 ? Math.max(...p.targets.map(t => scores[t])) : 0
+      const threshold = ARS_PRIORS.evThresholds[String(p.cost)]
+      decisionOf.set(s.id, maxTarget > threshold ? 'EXECUTE' : 'SKIP')
+    }
+  }
+  // phase-gate executes iff any OTHER stage in its phase does
+  for (const s of deferred) {
+    const phaseActive = STAGES.some(o => o.phase === s.phase && o.id !== s.id && decisionOf.get(o.id) !== 'SKIP')
+    decisionOf.set(s.id, phaseActive ? 'EXECUTE' : 'SKIP')
+  }
+
+  const grid = STAGES.map(s => {
+    const p = ARS_PRIORS.stages[s.id]
+    const decision = decisionOf.get(s.id)
+    let maxTargetScore = null
+    let threshold = null
+    if (p && p.targets.length > 0 && decision !== 'COMPLETED' && decision !== 'EXECUTE' && decision !== 'SKIP') {
+      // unreachable for mechanical rows; kept for shape parity
+    }
+    if (decision === 'EXECUTE' && p && p.targets.length > 0 && p.cost !== null && !p.role) {
+      maxTargetScore = Math.max(...p.targets.map(t => scores[t]))
+      threshold = ARS_PRIORS.evThresholds[String(p.cost)]
+    }
+    return {
+      stage: s.id, number: s.number, decision,
+      targets: (p && p.targets) || [], cost: (p && p.cost) || null,
+      maxTargetScore, threshold,
+    }
+  })
+  const execute = grid.filter(g => g.decision !== 'SKIP').length
+  const skip = grid.filter(g => g.decision === 'SKIP').length
+  return {
+    components, total, composite_band: compositeBand.label,
+    composite_band_shape: compositeBand.shape,
+    summary: `${execute} stages EXECUTE / ${skip} SKIP`,
+    grid,
+  }
+}
+
+/** Rebuild the pending-stage suffix lines (recompose): EXECUTE stays pending [ ], SKIP becomes [S]. */
+function recomposeText(text, parsed, decisions) {
+  let out = text
+  for (const [slug, decision] of Object.entries(decisions || {})) {
+    const mark = parsed.checkboxes[slug]
+    if (mark !== ' ' && mark !== undefined && mark !== '') continue // only pending stages flip
+    const line = decision === 'SKIP' ? `- [S] ${slug} — SKIP: recomposed` : `- [ ] ${slug} — EXECUTE`
+    const re = new RegExp(`^- \\[.\\] ${slug} — (.*)$`, 'm')
+    if (re.test(out)) out = out.replace(re, line)
+  }
+  return out
+}
+
+// ==== M7b: Bolt state machine — walking-skeleton / halt / Merge-Held / release ====
+
+/** Halt-and-ask coordination: set Merge-Held:true (runtime-only, no audit — official). */
+function boltHoldPatch(text, parsed, slug) {
+  if (parsed.fields['Merge-Held'] === 'true') return { text, events: [], already: true }
+  if (parsed.fields['Merge-Held'] !== undefined) {
+    return { text: applyPatch(text, parsed, { 'Merge-Held': 'true' }), events: [] }
+  }
+  return { text: insertRuntimeField(text, 'Merge-Held', 'true'), events: [] }
+}
+
+/** Clear Merge-Held (idempotent). */
+function boltReleasePatch(text, parsed) {
+  if (parsed.fields['Merge-Held'] === undefined) return { text, events: [], already: true }
+  return { text: removeRuntimeField(text, 'Merge-Held'), events: [] }
+}
+
+/** Bolt coordination status summary (walking-skeleton flag / Merge-Held / ladder). */
+function boltStatus(parsed, opts = {}) {
+  return {
+    bolt: opts.bolt || 'bolt-1',
+    walking_skeleton: opts.walkingSkeleton === true,
+    merge_held: parsed.fields['Merge-Held'] === 'true',
+    autonomy: parsed.fields['Construction Autonomy Mode'] || 'unset',
+  }
+}
+
+// ==== M7c: mob / pipeline parallel execution — contribution files ====
+
+/** <record>/<phase>/<stage>-mob/<role>.md */
+function mobContributionPath(record, stageId, role) {
+  const s = STAGES.find(x => x.id === stageId)
+  return `${record}/${s ? s.phase : ''}/${stageId}-mob/${role}.md`
+}
+
+/** Deterministic merge of role contributions into one artifact body. */
+function mobMergeContributions(contributions) {
+  return (contributions || [])
+    .map(c => `## ${c.role}\n\n${String(c.text || '').trim()}\n`)
+    .join('\n')
+}
+
+// ==== M7f: worktree verify — audit backstop (official aidlc-worktree verify) ====
+
+const VALID_WORKTREE_EVENTS = ['WORKTREE_CREATED', 'WORKTREE_MERGED', 'WORKTREE_DISCARDED']
+
+function worktreeVerify(auditLines, event, slug, maxAgeSeconds = 60) {
+  if (!VALID_WORKTREE_EVENTS.includes(event)) {
+    return { verified: false, event, slug, reason: `invalid event ${event}` }
+  }
+  let match = null
+  for (const line of auditLines || []) {
+    let e = null
+    try { e = JSON.parse(line) } catch (err) { e = null }
+    if (!e || e.eventType !== event || !e.timestamp) continue
+    const name = e.name || (e.fields && e.fields.name) || ''
+    if (!slug || name === slug) match = e
+  }
+  if (!match) return { verified: false, event, slug, reason: 'absent' }
+  const ageMs = Date.now() - new Date(match.timestamp).getTime()
+  if (ageMs > maxAgeSeconds * 1000) {
+    return { verified: false, event, slug, reason: `stale (last seen ${match.timestamp})` }
+  }
+  return { verified: true, event, slug, timestamp: match.timestamp }
+}
+
+// ==== M7d: rulesForStage stage layer (5-layer strict-additive) ====
+
+function rulesForStage(memoryFiles, stage) {
+  // memoryFiles: { org, team, project, phase, stage } text contents (best-effort)
+  const rules = []
+  const layers = ['org', 'team', 'project', 'phase', 'stage']
+  for (const layer of layers) {
+    const text = (memoryFiles && memoryFiles[layer]) || ''
+    for (const line of text.split('\n')) {
+      const m = line.match(/^[-*] (.+)$/)
+      if (m) rules.push(`${layer}: ${m[1].trim()}`)
+    }
+  }
+  return rules
 }
 // ==== stateEngine end ====
 
@@ -1563,7 +1786,13 @@ function graphDriftCheck(graphJson, parsed) {
         if (directive.stage) {
           const space = st.parsed.fields['Active Space'] || 'dev'
           const mem = {}
-          for (const [layer, name] of [['org', 'org.md'], ['team', 'team.md'], ['project', 'project.md'], ['phase', `phases/${st.parsed.phases && st.parsed.phases[phaseLabel(stageOf(directive.stage))] || ''}.md`]]) {
+          // M7d: 5-layer strict-additive rule bundle (org -> team -> project -> phase -> stage)
+          const phaseName = st.parsed.phases && st.parsed.phases[phaseLabel(stageOf(directive.stage))] || ''
+          const layers = [
+            ['org', 'org.md'], ['team', 'team.md'], ['project', 'project.md'],
+            ['phase', `phases/${phaseName}.md`], ['stage', `stages/${directive.stage}.md`],
+          ]
+          for (const [layer, name] of layers) {
             try {
               const target = await fs.resolve(`${memoryDir(space)}/${name}`, { cwd })
               const info = await fs.stat(target)
@@ -1727,8 +1956,8 @@ function graphDriftCheck(graphJson, parsed) {
       }))
 
     harness.registerTool(ctx, tool('aidlc_bolt',
-      'Bolt model control: start/complete/fail a Bolt, set Construction Autonomy Mode (unset|autonomous|gated), or stage-selection <bolt-no> (construction stages for that bolt from bolt-plan).',
-      { action: { type: 'string', required: true }, bolt: { type: 'string' }, mode: { type: 'string' }, boltPlan: { type: 'string' }, cwd: { type: 'string' } },
+      'Bolt model control: start/complete/fail a Bolt, set Construction Autonomy Mode (unset|autonomous|gated), stage-selection <bolt-no>, halt-and-ask (halt [retry|skip|abort] -> Merge-Held + BOLT_FAILED), release-merge (clear Merge-Held + BOLT_COMPLETED), or status (walking-skeleton / Merge-Held / autonomy).',
+      { action: { type: 'string', required: true }, bolt: { type: 'string' }, mode: { type: 'string' }, boltPlan: { type: 'string' }, walkingSkeleton: { type: 'boolean' }, cwd: { type: 'string' } },
       async (args) => {
         const cwd = args.cwd || '.'
         const st = await readState(cwd)
@@ -1747,9 +1976,38 @@ function graphDriftCheck(graphJson, parsed) {
           await appendAudit(cwd, 'BOLT_STARTED', { bolt: `bolt-${no}`, stage_selection: stages.join(',') })
           return `BOLT_${no} STAGES: ${stages.join(', ')}`
         }
+        if (args.action === 'halt') {
+          const choice = args.mode || 'retry'
+          if (!['retry', 'skip', 'abort'].includes(choice)) return `REJECTED: halt choice must be retry|skip|abort`
+          const held = boltHoldPatch(st.text, st.parsed, args.bolt || 'bolt-1')
+          if (!held.already) await writeState(cwd, held.text)
+          await appendAudit(cwd, 'BOLT_FAILED', { bolt: args.bolt || 'bolt-1', reason: choice === 'abort' ? 'aborted' : choice, merge_held: true })
+          if (choice === 'skip') {
+            const cur = st.parsed.fields['Current Stage'] || ''
+            if (cur) {
+              const out = reportTransition(held.text, parseState(held.text), { stage: cur, result: 'skipped', reason: 'bolt halt-and-ask: skip' })
+              for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
+              await writeState(cwd, out.text)
+            }
+          }
+          return `BOLT_HALT: ${args.bolt || 'bolt-1'} (${choice}) — Merge-Held set; BOLT_FAILED recorded. Release with aidlc_bolt release-merge.`
+        }
+        if (args.action === 'release-merge') {
+          const released = boltReleasePatch(st.text, st.parsed)
+          if (!released.already) await writeState(cwd, released.text)
+          await appendAudit(cwd, 'BOLT_COMPLETED', { bolt: args.bolt || 'bolt-1', merge_held: false })
+          return `RELEASE_MERGE: ${args.bolt || 'bolt-1'} — Merge-Held cleared; BOLT_COMPLETED recorded.`
+        }
+        if (args.action === 'set-walking-skeleton') {
+          await appendAudit(cwd, 'BOLT_STARTED', { bolt: args.bolt || 'bolt-1', walking_skeleton: !!args.walkingSkeleton })
+          return `WALKING_SKELETON: ${!!args.walkingSkeleton}`
+        }
+        if (args.action === 'status') {
+          return JSON.stringify(boltStatus(st.parsed, { bolt: args.bolt || 'bolt-1', walkingSkeleton: !!args.walkingSkeleton }))
+        }
         const bolt = args.bolt || 'bolt-1'
         const ev = args.action === 'start' ? 'BOLT_STARTED' : args.action === 'complete' ? 'BOLT_COMPLETED' : args.action === 'fail' ? 'BOLT_FAILED' : null
-        if (!ev) return `unknown action ${args.action} (start|complete|fail|set-autonomy|stage-selection)`
+        if (!ev) return `unknown action ${args.action} (start|complete|fail|halt|release-merge|set-walking-skeleton|status|set-autonomy|stage-selection)`
         await appendAudit(cwd, ev, { bolt })
         return `${ev}: ${bolt}`
       }))
@@ -2019,12 +2277,22 @@ function graphDriftCheck(graphJson, parsed) {
       }))
 
     harness.registerTool(ctx, tool('aidlc_worktree',
-      'Worktree primitive: list/status execute read-only git via shell; create/merge/discard return the exact git command for the sandbox (audit WORKTREE_* on success).',
+      'Worktree primitive: list/status execute read-only git via shell; create/merge/discard return the exact git command for the sandbox (audit WORKTREE_* on success); verify <event> [name] checks the audit for a recent WORKTREE_* event (official post-dispatch backstop).',
       { action: { type: 'string', required: true }, name: { type: 'string' }, repo: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
         const cwd = args.cwd || '.'
         const st = await readState(cwd)
         if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        if (args.action === 'verify') {
+          const event = args.name ? args.name.toUpperCase() : ''
+          const slug = args.repo || ''
+          if (!['WORKTREE_CREATED', 'WORKTREE_MERGED', 'WORKTREE_DISCARDED'].includes(event)) {
+            return `REJECTED: verify requires event WORKTREE_CREATED|WORKTREE_MERGED|WORKTREE_DISCARDED (got "${args.name}")`
+          }
+          const lines = await readAuditLines(cwd)
+          const r = worktreeVerify(lines, event, slug || undefined)
+          return r.verified ? `VERIFIED: ${event}${slug ? ` ${slug}` : ''} (${r.timestamp})` : `NOT_VERIFIED: ${event} — ${r.reason}`
+        }
         const cmd = worktreeCmd(args.action, { name: args.name, repo: args.repo || '.' })
         const ev = worktreeEvent(args.action)
         let out = `COMMAND: ${cmd}`
@@ -2164,6 +2432,90 @@ function graphDriftCheck(graphJson, parsed) {
           return `CONFIG_SET: ${key}=${args.value}`
         }
         return `unknown action ${args.action} (get|set)`
+      }))
+
+    // ── M7a: compose — ARS proposal + recompose application ──────────────────────
+
+    harness.registerTool(ctx, tool('aidlc_compose',
+      'Adaptive composer (ARS): propose (5 component scores iae/csu/ve/r/ua in [0,1] -> weighted composite + band + per-stage EXECUTE/SKIP grid + RECOMPOSED event) or apply (flip pending-stage suffixes per the approved decisions).',
+      { action: { type: 'string', required: true }, iae: { type: 'number' }, csu: { type: 'number' }, ve: { type: 'number' }, r: { type: 'number' }, ua: { type: 'number' }, decisions: { type: 'string' }, projectType: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        if (args.action === 'propose') {
+          const scores = { iae: args.iae, csu: args.csu, ve: args.ve, r: args.r, ua: args.ua }
+          for (const c of ARS_COMPONENTS) {
+            if (typeof scores[c] !== 'number' || !Number.isFinite(scores[c]) || scores[c] < 0 || scores[c] > 1) {
+              return `REJECTED: --${c} must be a number in [0.00, 1.00] (got ${String(scores[c])}).`
+            }
+          }
+          const completed = Object.entries(st.parsed.checkboxes).filter(([, m]) => m === 'x' || m === 'S').map(([s]) => s)
+          const result = computeArs(scores, { completed, projectType: args.projectType })
+          await appendAudit(cwd, 'RECOMPOSED', { scope: st.parsed.fields['Scope'] || 'mvp', grid: result.grid.length })
+          const rows = result.grid.map(g => `  ${g.number} ${g.stage}: ${g.decision}${g.maxTargetScore !== null ? ` (maxTarget=${g.maxTargetScore} > threshold ${g.threshold})` : ''}`).join('\n')
+          return `ARS ${result.composite_band} (${result.total}/100) — ${result.summary}\n${rows}\nApprove with aidlc_compose apply (pass per-stage decisions).`
+        }
+        if (args.action === 'apply') {
+          let decisions = null
+          if (args.decisions) { try { decisions = JSON.parse(args.decisions) } catch (e) { decisions = null } }
+          if (!decisions || typeof decisions !== 'object') return 'apply requires a decisions JSON object ({"market-research":"SKIP",...})'
+          const out = recomposeText(st.text, st.parsed, decisions)
+          await writeState(cwd, out)
+          const flipped = Object.keys(decisions).length
+          return `RECOMPOSED: ${flipped} pending-stage suffixes flipped (${st.parsed.fields['Scope'] || 'mvp'}).`
+        }
+        return `unknown action ${args.action} (propose|apply)`
+      }))
+
+    // ── M7c: mob parallel execution — contribution files ────────────────────────
+
+    harness.registerTool(ctx, tool('aidlc_mob',
+      'Mob execution (stage 2.4): prepare writes <record>/<phase>/<stage>-mob/<role>.md skeletons for lead/design/developer; merge reads the three contribution files and writes the merged body into the stage artifact.',
+      { action: { type: 'string', required: true }, stage: { type: 'string', required: true }, artifact: { type: 'string' }, text: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+        const rec = await recordPath(st.parsed, '')
+        const roles = ['lead', 'design', 'developer']
+        if (args.action === 'prepare') {
+          const written = []
+          for (const role of roles) {
+            const p = mobContributionPath(rec, args.stage, role)
+            const target = await fs.resolve(p, { cwd })
+            const info = await fs.stat(target)
+            const prev = info ? (await fs.readText(target)).replace(/\n?$/, '\n') : ''
+            await fs.writeText(target, `${prev}# ${role} contribution\n\n`)
+            written.push(p)
+          }
+          return `MOB_PREPARED: ${written.join(', ')}`
+        }
+        if (args.action === 'merge') {
+          if (!args.artifact) return 'merge requires artifact (the stage produce to write)'
+          const contributions = []
+          for (const role of roles) {
+            const p = mobContributionPath(rec, args.stage, role)
+            const target = await fs.resolve(p, { cwd })
+            const info = await fs.stat(target)
+            if (!info) return `NO_CONTRIBUTION: ${p} — run aidlc_mob prepare first`
+            contributions.push({ role, text: await fs.readText(target) })
+          }
+          const body = mobMergeContributions(contributions)
+          if (!isArtifactOf(args.stage, args.artifact)) return `REJECTED: ${args.artifact} is not a declared produce of ${args.stage}.`
+          const file = artifactPath(rec, args.stage, args.artifact)
+          const target = await fs.resolve(file, { cwd })
+          await fs.writeText(target, body)
+          await appendAudit(cwd, 'ARTIFACT_CREATED', { stage: args.stage, artifact: args.artifact, path: file, mob: true })
+          const sensor = sensorForArtifact(args.artifact)
+          if (sensor) {
+            const written = await fs.readText(target)
+            const r = sensor === 'traceability' ? traceabilityCheck(written) : requiredSectionsCheck(written, args.artifact)
+            await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, auto: true })
+          }
+          return `MOB_MERGED: ${file} (${contributions.length} contributions)`
+        }
+        return `unknown action ${args.action} (prepare|merge)`
       }))
 
     const commands = ctx.get('commands')
@@ -2374,9 +2726,43 @@ function graphDriftCheck(graphJson, parsed) {
     // ── Package-private RPC (client panel) ────────────────────────────────────
 
     harness.handle('get-state', async (args) => {
-      const st = await readState((args && args.cwd) || '.')
+      const cwd = (args && args.cwd) || '.'
+      const st = await readState(cwd)
       if (!st) return null
-      return { fields: st.parsed.fields, phases: st.parsed.phases, checkboxes: st.parsed.checkboxes }
+      const out = { fields: st.parsed.fields, phases: st.parsed.phases, checkboxes: st.parsed.checkboxes }
+      // M7e: gate badge — next gated stage in scope and its missing gate artifacts
+      try {
+        const scope = st.parsed.fields['Scope'] || 'mvp'
+        const execIds = stagesForScope(scope)
+        const cur = st.parsed.fields['Current Stage'] || ''
+        let nextGate = null
+        for (const s of STAGES) {
+          if (!execIds.includes(s.id)) continue
+          const mark = st.parsed.checkboxes[s.id]
+          if (!mark || mark === ' ') {
+            if (hasGate(s.id)) { nextGate = s.id; break }
+          }
+        }
+        if (nextGate) {
+          const rec = await recordPath(st.parsed, stageOf(nextGate))
+          const missing = gateRequired(stageOf(nextGate)).filter(async a => {
+            const t = await fs.resolve(`${rec}/${a}`, { cwd })
+            const i = await fs.stat(t)
+            return !i
+          })
+          out.gate = { stage: nextGate, phase: stageOf(nextGate), missing: await Promise.all(missing) }
+        }
+      } catch (e) { /* gate badge best-effort */ }
+      // M7e: usage segment — ledger totals
+      try {
+        const ledgerTarget = await fs.resolve(usageLedgerPath(), { cwd })
+        const ledgerInfo = await fs.stat(ledgerTarget)
+        if (ledgerInfo) {
+          const ledger = JSON.parse(await fs.readText(ledgerTarget))
+          out.usage = { in: ledger.totals.in, out: ledger.totals.out }
+        }
+      } catch (e) { /* usage best-effort */ }
+      return out
     })
     harness.handle('get-artifacts', async (args) => {
       const cwd = (args && args.cwd) || '.'

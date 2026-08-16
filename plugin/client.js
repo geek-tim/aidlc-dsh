@@ -97,6 +97,19 @@ return {
         rows.push(React.createElement('div', { key: 'progress', style: { marginTop: 8 } }, React.createElement(ProgressBar, null)))
         rows.push(React.createElement('div', { key: 'cur', style: { marginTop: 8 } },
           `Current: ${st.fields['Current Stage']} | Next: ${st.fields['Next Stage']} | Autonomy: ${st.fields['Construction Autonomy Mode']}`))
+        // M7e: gate badge — next gated stage with missing gate artifacts
+        if (st.gate && st.gate.missing && st.gate.missing.length) {
+          rows.push(React.createElement('div', { key: 'gate', style: { marginTop: 8, padding: '4px 8px', borderRadius: 4, background: 'rgba(255,152,0,.12)', border: '1px solid rgba(255,152,0,.4)', color: '#ffb74d' } },
+            `⚠ Gate ${st.gate.phase}: missing ${st.gate.missing.join(', ')}`))
+        } else if (st.gate) {
+          rows.push(React.createElement('div', { key: 'gate', style: { marginTop: 8, color: '#81c784' } },
+            `Gate ${st.gate.phase} ready (${st.gate.stage})`))
+        }
+        // M7e: usage segment — session ledger totals
+        if (st.usage) {
+          rows.push(React.createElement('div', { key: 'usage', style: { marginTop: 8, color: 'var(--dsh-text-secondary, #888)' } },
+            `Usage: in=${st.usage.in.toLocaleString()} out=${st.usage.out.toLocaleString()}`))
+        }
         rows.push(React.createElement('button', { key: 'refresh', onClick: () => refresh(cwd), style: { marginTop: 8, padding: '4px 10px' } }, 'Refresh'))
       } else {
         rows.push(React.createElement('div', { key: 'empty' }, 'No AIDLC state yet — run aidlc_intent_create.'))
