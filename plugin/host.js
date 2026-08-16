@@ -3,7 +3,7 @@ return {
     const fs = ctx.get('fs')
     if (fs === undefined) return
 
-        // ==== stateEngine begin (inlined from scripts/aidlc-state.mjs) ====
+    // ==== stateEngine begin (inlined from scripts/aidlc-state.mjs) ====
 const STATE_VERSION = '8'
 
 const PHASES = [
@@ -232,6 +232,100 @@ function auditEntry(text) {
       return out
     }
 
+    // ── shared text builders (used by both tools and slash commands) ──────────
+
+    async function intentCreateText(cwd, space, label, project, scope, userInput) {
+      if (await readState(cwd)) return 'EXISTS: aidlc-state.md present — resuming. Run aidlc_report for status.'
+      const projectType = await detectProjectType(cwd)
+      const root = await fs.resolve('.', { cwd })
+      const rootPath = await fs.processPath(root)
+      await appendAudit(cwd, `WORKFLOW_STARTED intent ${label} — ${userInput || ''}`)
+      const text = defaultState({ project: project || 'Project', projectType, scope: scope || 'mvp', cwd: rootPath, space, label })
+      await writeState(cwd, text)
+      return `CREATED: aidlc-state.md (projectType=${projectType}). Workflow Running at Initialization 0.1 workspace-scaffold.`
+    }
+
+    async function gateCheckText(cwd, phase) {
+      const st = await readState(cwd)
+      if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+      const required = gateRequired(phase)
+      const rec = await recordPath(st.parsed, phase)
+      const missing = []
+      for (const artifact of required) {
+        const target = await fs.resolve(`${rec}/${artifact}`, { cwd })
+        const info = await fs.stat(target)
+        if (!info || info.type !== 'file') missing.push(artifact)
+      }
+      if (missing.length === 0) {
+        await appendAudit(cwd, `PHASE_VERIFIED ${phase} pass`)
+        const patch = { phases: { [phaseLabel(phase)]: 'Verified' } }
+        await writeState(cwd, updateStateText(st.text, st.parsed, patch))
+        return `GATE_PASS: ${phase} — all ${required.length} artifacts present. Phase marked Verified.`
+      }
+      return `GATE_FAIL: ${phase} — missing: ${missing.join(', ')}`
+    }
+
+    async function nextText(cwd, target) {
+      const st = await readState(cwd)
+      if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+      const idx = stageOrder(target)
+      if (idx < 0) return `REJECTED: unknown stage ${target}.`
+      for (let i = 0; i < idx - 1; i++) {
+        const mark = st.parsed.checkboxes[STAGES[i].id]
+        if (mark !== 'x' && mark !== 'S') return `REJECTED: stage ${STAGES[i].id} is not complete ([${mark}]).`
+      }
+      const prevMark = idx > 0 ? st.parsed.checkboxes[STAGES[idx - 1].id] : null
+      if (idx > 0 && prevMark === ' ') return `REJECTED: stage ${STAGES[idx - 1].id} is not started ([ ]).`
+      const targetStage = STAGES[idx]
+      const prev = idx > 0 ? STAGES[idx - 1] : null
+      if (prev && prev.phase !== targetStage.phase && gateRequired(prev.phase).length > 0 && st.parsed.phases[phaseLabel(prev.phase)] !== 'Verified') {
+        return `REJECTED: phase ${prev.phase} not Verified — run aidlc_gate_check first.`
+      }
+      const current = st.parsed.fields['Current Stage'] || (idx > 0 ? STAGES[idx - 1].id : 'none')
+      await appendAudit(cwd, `STAGE_COMPLETED ${current}`)
+      await appendAudit(cwd, `STAGE_STARTED ${target}`)
+      const next = STAGES[idx + 1] ? STAGES[idx + 1].id : 'none'
+      const lifecycle = targetStage.phase.toUpperCase()
+      const completedCount = Object.values(st.parsed.checkboxes).filter(m => m === 'x' || m === 'S').length
+      const phasePatch = prev && prev.phase !== targetStage.phase ? { [phaseLabel(targetStage.phase)]: 'Active' } : {}
+      const patch = { checkboxes: { [current]: prevMark === 'S' ? 'S' : 'x', [target]: '-' }, phases: phasePatch, 'Current Stage': target, 'Next Stage': next, 'Lifecycle Phase': lifecycle, Completed: completedCount }
+      await writeState(cwd, updateStateText(st.text, st.parsed, patch))
+      return `ADVANCED: ${current} [x] -> ${target} [-]. Next: ${next}.`
+    }
+
+    async function stageStatusText(cwd, slug) {
+      const st = await readState(cwd)
+      if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+      const target = slug || st.parsed.fields['Current Stage']
+      const mark = st.parsed.checkboxes[target]
+      const status = mark === '-' ? 'working' : mark === '?' ? 'waiting' : mark === 'R' ? 'revised' : mark === 'x' ? 'complete' : mark === 'S' ? 'skipped' : 'pending'
+      return `${target}: ${status} ([${mark}]) — phase ${st.parsed.phases[phaseLabel(stageOf(target))] || '?'}`
+    }
+
+    async function reportText(cwd) {
+      const st = await readState(cwd)
+      if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
+      const f = st.parsed.fields
+      const total = Object.keys(st.parsed.checkboxes).length
+      const done = Object.values(st.parsed.checkboxes).filter(m => m === 'x' || m === 'S').length
+      const phases = Object.entries(st.parsed.phases).map(([k, v]) => `${k}=${v}`).join(' ')
+      return [
+        `Workflow: ${f['Status']} | Lifecycle: ${f['Lifecycle Phase']}`,
+        `Current: ${f['Current Stage']} | Next: ${f['Next Stage']}`,
+        `Autonomy: ${f['Construction Autonomy Mode']} | Scope: ${f['Scope']} | Depth: ${f['Depth']}`,
+        `Progress: ${done}/${total} stages`,
+        `Phases: ${phases}`,
+        `Resume: last=${f['Last Completed Stage'] || 'none'} next-action=${f['Next Action'] || 'none'}`,
+      ].join('\n')
+    }
+
+    async function auditAppendText(cwd, text) {
+      await appendAudit(cwd, text)
+      return 'AUDIT_APPENDED'
+    }
+
+    // ── model tools ────────────────────────────────────────────────────────────
+
     const tool = (name, description, parameters, execute) => harness.defineTool({
       name,
       description,
@@ -242,118 +336,79 @@ function auditEntry(text) {
 
     harness.registerTool(ctx, tool('aidlc_intent_create',
       'Initialize an AIDLC intent (stages 0.1-0.3): scaffold state, detect project type, create the intent record. Call before any other aidlc_* tool.',
-      { space: { type: 'string', required: true }, label: { type: 'string', required: true }, project: { type: 'string', required: true }, scope: { type: 'string' }, userInput: { type: 'string' }, cwd: { type: 'string' } },
-      async (args) => {
-        const cwd = args.cwd || '.'
-        if (await readState(cwd)) return 'EXISTS: aidlc-state.md present — resuming. Run aidlc_report for status.'
-        const projectType = await detectProjectType(cwd)
-        const root = await fs.resolve('.', { cwd })
-        const rootPath = await fs.processPath(root)
-        await appendAudit(cwd, `WORKFLOW_STARTED intent ${args.label} — ${args.userInput || ''}`)
-        const text = defaultState({ project: args.project, projectType, scope: args.scope || 'mvp', cwd: rootPath, space: args.space, label: args.label })
-        await writeState(cwd, text)
-        return `CREATED: aidlc-state.md (projectType=${projectType}). Workflow Running at Initialization 0.1 workspace-scaffold.`
-      }))
+      { space: { type: 'string', required: true }, label: { type: 'string', required: true }, project: { type: 'string' }, scope: { type: 'string' }, userInput: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => intentCreateText(args.cwd || '.', args.space, args.label, args.project, args.scope, args.userInput)))
 
     harness.registerTool(ctx, tool('aidlc_gate_check',
-      'Phase-boundary verification: artifact existence + traceability presence. Returns pass/fail with the missing list.',
+      'Phase-boundary verification: artifact existence + traceability presence. On pass, marks the phase Verified (audit-first).',
       { phase: { type: 'string', required: true }, cwd: { type: 'string' } },
-      async (args) => {
-        const cwd = args.cwd || '.'
-        const st = await readState(cwd)
-        if (!st) return 'NO_STATE: run aidlc_intent_create first.'
-        const required = gateRequired(args.phase)
-        const rec = await recordPath(st.parsed, args.phase)
-        const missing = []
-        for (const artifact of required) {
-          const target = await fs.resolve(`${rec}/${artifact}`, { cwd })
-          const info = await fs.stat(target)
-          if (!info || info.type !== 'file') missing.push(artifact)
-        }
-        return missing.length === 0
-          ? (await (async () => {
-              await appendAudit(cwd, `PHASE_VERIFIED ${args.phase} pass`)
-              const patch = { phases: { [phaseLabel(args.phase)]: 'Verified' } }
-              await writeState(cwd, updateStateText(st.text, st.parsed, patch))
-              return `GATE_PASS: ${args.phase} — all ${required.length} artifacts present. Phase marked Verified.`
-            })())
-          : `GATE_FAIL: ${args.phase} — missing: ${missing.join(', ')}`
-      }))
+      async (args) => gateCheckText(args.cwd || '.', args.phase)))
 
     harness.registerTool(ctx, tool('aidlc_next',
       'Advance to the next stage. Strict: refuses unknown/out-of-order targets and un-verified phase boundaries.',
       { target: { type: 'string', required: true }, cwd: { type: 'string' } },
-      async (args) => {
-        const cwd = args.cwd || '.'
-        const st = await readState(cwd)
-        if (!st) return 'NO_STATE: run aidlc_intent_create first.'
-        const idx = stageOrder(args.target)
-        if (idx < 0) return `REJECTED: unknown stage ${args.target}.`
-        for (let i = 0; i < idx - 1; i++) {
-          const mark = st.parsed.checkboxes[STAGES[i].id]
-          if (mark !== 'x' && mark !== 'S') return `REJECTED: stage ${STAGES[i].id} is not complete ([${mark}]).`
-        }
-        const prevMark = idx > 0 ? st.parsed.checkboxes[STAGES[idx - 1].id] : null
-        if (idx > 0 && prevMark === ' ') return `REJECTED: stage ${STAGES[idx - 1].id} is not started ([ ]).`
-        const target = STAGES[idx]
-        const prev = idx > 0 ? STAGES[idx - 1] : null
-        if (prev && prev.phase !== target.phase && gateRequired(prev.phase).length > 0 && st.parsed.phases[phaseLabel(prev.phase)] !== 'Verified') {
-          return `REJECTED: phase ${prev.phase} not Verified — run aidlc_gate_check first.`
-        }
-        const current = st.parsed.fields['Current Stage'] || (idx > 0 ? STAGES[idx - 1].id : 'none')
-        await appendAudit(cwd, `STAGE_COMPLETED ${current}`)
-        await appendAudit(cwd, `STAGE_STARTED ${args.target}`)
-        const next = STAGES[idx + 1] ? STAGES[idx + 1].id : 'none'
-        const lifecycle = target.phase.toUpperCase()
-        const completedCount = Object.values(st.parsed.checkboxes).filter(m => m === 'x' || m === 'S').length
-        const phasePatch = prev && prev.phase !== target.phase ? { [phaseLabel(target.phase)]: 'Active' } : {}
-        const patch = { checkboxes: { [current]: prevMark === 'S' ? 'S' : 'x', [args.target]: '-' }, phases: phasePatch, 'Current Stage': args.target, 'Next Stage': next, 'Lifecycle Phase': lifecycle, Completed: completedCount }
-        await writeState(cwd, updateStateText(st.text, st.parsed, patch))
-        return `ADVANCED: ${current} [x] -> ${args.target} [-]. Next: ${next}.`
-      }))
+      async (args) => nextText(args.cwd || '.', args.target)))
 
     harness.registerTool(ctx, tool('aidlc_stage_status',
       'Current stage status from aidlc-state.md (working/waiting/revised/complete + phase).',
       { stage: { type: 'string' }, cwd: { type: 'string' } },
-      async (args) => {
-        const cwd = args.cwd || '.'
-        const st = await readState(cwd)
-        if (!st) return 'NO_STATE: run aidlc_intent_create first.'
-        const slug = args.stage || st.parsed.fields['Current Stage']
-        const mark = st.parsed.checkboxes[slug]
-        const status = mark === '-' ? 'working' : mark === '?' ? 'waiting' : mark === 'R' ? 'revised' : mark === 'x' ? 'complete' : mark === 'S' ? 'skipped' : 'pending'
-        return `${slug}: ${status} ([${mark}]) — phase ${st.parsed.phases[phaseLabel(stageOf(slug))] || '?'}`
-      }))
+      async (args) => stageStatusText(args.cwd || '.', args.stage)))
 
     harness.registerTool(ctx, tool('aidlc_report',
       'Full AIDLC state report: workflow/phase/stage status, scope, depth, autonomy mode, artifact summary.',
       { cwd: { type: 'string' } },
-      async (args) => {
-        const cwd = args.cwd || '.'
-        const st = await readState(cwd)
-        if (!st) return 'NO_STATE: run aidlc_intent_create first.'
-        const f = st.parsed.fields
-        const total = Object.keys(st.parsed.checkboxes).length
-        const done = Object.values(st.parsed.checkboxes).filter(m => m === 'x' || m === 'S').length
-        const phases = Object.entries(st.parsed.phases).map(([k, v]) => `${k}=${v}`).join(' ')
-        return [
-          `Workflow: ${f['Status']} | Lifecycle: ${f['Lifecycle Phase']}`,
-          `Current: ${f['Current Stage']} | Next: ${f['Next Stage']}`,
-          `Autonomy: ${f['Construction Autonomy Mode']} | Scope: ${f['Scope']} | Depth: ${f['Depth']}`,
-          `Progress: ${done}/${total} stages`,
-          `Phases: ${phases}`,
-          `Resume: last=${f['Last Completed Stage'] || 'none'} next-action=${f['Next Action'] || 'none'}`,
-        ].join('\n')
-      }))
+      async (args) => reportText(args.cwd || '.')))
 
     harness.registerTool(ctx, tool('aidlc_audit',
       'Append an audit entry (complete raw text + timestamp). Audit-first; never skips the log.',
       { text: { type: 'string', required: true }, cwd: { type: 'string' } },
-      async (args) => {
-        const cwd = args.cwd || '.'
-        await appendAudit(cwd, args.text)
-        return 'AUDIT_APPENDED'
-      }))
+      async (args) => auditAppendText(args.cwd || '.', args.text)))
+
+    // ── slash commands (human UI) ─────────────────────────────────────────────
+
+    const commands = ctx.get('commands')
+    if (commands !== undefined) {
+      const agentCwd = (agent) => {
+        const c = agent && agent.session && agent.session.header && agent.session.header.cwd
+        return c || '.'
+      }
+      const register = (name, description, hint, handler) => commands.register({
+        name,
+        description,
+        input: hint ? { hint } : undefined,
+        handler: async (invocation) => {
+          try {
+            const text = await handler(agentCwd(invocation.agent), invocation.rawInput)
+            return { kind: 'success', text }
+          } catch (error) {
+            return { kind: 'error', text: String((error && error.message) || error) }
+          }
+        },
+      })
+
+      register('aidlc', 'AIDLC workflow control: report, status, next, gate, intent.', 'report | status [stage] | next <stage> | gate <phase> | intent <space> <label> [scope]', async (cwd, raw) => {
+        const args = raw.trim().split(/\s+/).filter(Boolean)
+        const sub = (args[0] || 'report').toLowerCase()
+        const usage = 'usage: /aidlc report | status [stage] | next <stage> | gate <phase> | intent <space> <label> [scope]'
+        if (sub === 'report') return reportText(cwd)
+        if (sub === 'status') return stageStatusText(cwd, args[1])
+        if (sub === 'next') {
+          if (!args[1]) return `missing stage. ${usage}`
+          return nextText(cwd, args[1])
+        }
+        if (sub === 'gate') {
+          if (!args[1]) return `missing phase. ${usage}`
+          return gateCheckText(cwd, args[1])
+        }
+        if (sub === 'intent') {
+          if (!args[1] || !args[2]) return `missing space/label. ${usage}`
+          return intentCreateText(cwd, args[1], args[2], 'Project', args[3], 'created via /aidlc intent')
+        }
+        return `unknown subcommand "${sub}". ${usage}`
+      })
+    }
+
+    // ── Package-private RPC (client panel) ────────────────────────────────────
 
     harness.handle('get-state', async () => {
       const st = await readState('.')
