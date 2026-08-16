@@ -1,24 +1,64 @@
-# AIDLC v2 × DSH 集成
+# AIDLC v2 × DeepSeek Harness
 
-把 AWS AIDLC v2（5 阶段 / 33 stage / 14 persona）移植进 DeepSeek Harness。
+把 AWS [aidlc-workflows](https://github.com/awslabs/aidlc-workflows) v2（v2.3.0，MIT-0）自适应交付工作流**完整移植**进 [DeepSeek Harness](https://github.com/deepseek-ai)：从一句用户意图出发，conductor 代理按 **5 阶段 / 33 阶段 / 9 scope** 推进，门禁强制、审计完整、状态文件与官方 shell 逐字互通。
 
-## 交付物
-- **Conductor preset**（`preset/aidlc/`，安装于 `~/.dsh/.agent-presets/aidlc/`）：新建会话时选择 "AIDLC Conductor" 预设。
-- **动态插件**（`plugin/`）：`cordis_define` 定义，提供 6 个 `aidlc_*` 工具 + UI（侧边栏按钮 / 可拖拽面板 / 底部进度条）。
-- **状态引擎参考实现**（`scripts/aidlc-state.mjs`）：官方兼容 schema v8，纯函数，插件内联同源。
+## 功能特性
+
+- **5 阶段完整覆盖**：Initialization → Ideation → Inception → Construction → Operation（33 阶段、9 scope 矩阵，官方阶段数逐一对齐）。
+- **37 个模型工具**：`aidlc_intent_create` / `aidlc_route` / `aidlc_commit` / `aidlc_next` / `aidlc_gate_check` / `aidlc_bolt` / `aidlc_compose` / `aidlc_swarm` / `aidlc_mob` / `aidlc_review` / `aidlc_sensor`（6 传感器）/ `aidlc_audit`（82 事件分类学）/ `aidlc_plugin`（官方 G23 插件格式）/ `aidlc_codekb` / `aidlc_mcp`（零依赖 MCP 桥）等。
+- **33 个斜杠命令** `/aidlc-<stage>` + **9 个 scope 入口** `/aidlc-<scope>` + 主命令 `/aidlc`。
+- **15 个 persona**（judgment/balanced/templated tier 路由）+ 阶段自动委派。
+- **严格门禁**：相位边界 Verified 校验、gated 阶段人工 HUMAN_TURN 前置、review 2 轮上限。
+- **audit-first 原子性**：82 事件审计，状态变更先行审计，失败即拒。
+- **官方互操作**：`aidlc-state.md`（schema v8）、`intents.json`（UUIDv7）、`usage-ledger.json`、`runtime-graph.json`、memory 日记——官方 Claude Code / shell 可直接读取。
+- **自带 UI**：侧栏状态面板（可拖拽）+ 底部进度条 + 门禁徽章 + usage 段。
+- **跨平台**：无 shell 硬编码、preset 按平台分流（Windows 自动 PowerShell）、纯 UTF-8 文本状态（详见 [Windows 兼容性说明](docs/USAGE-GUIDE.md#7-平台兼容性windows)）。
+
+## 架构一览
+
+```
+preset/aidlc/         conductor preset（persona + skills + vendored 官方 reference）
+plugin/host.js        动态插件宿主半：37 工具 + 斜杠命令（引擎内联同源）
+plugin/client.js      动态插件客户端半：状态面板 / 进度条 UI
+scripts/aidlc-state.mjs   引擎纯函数层（323 断言单测）
+docs/DESIGN.md        架构设计文档（分层 / 状态模型 / 核心机制 / ADR）
+```
+
+详见 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ## 快速开始
-1. 确保 preset 已安装：`preset_list` / `preset_resolve` 可见 `aidlc`。
-2. 新会话选 "AIDLC Conductor" 预设（或本会话加载动态插件 + 技能）。
-3. 首个任务描述即 intent；conductor 自动执行 Initialization，然后按 5 阶段推进，门禁强制、审计完整。
-4. 状态文件：`<workspace>/aidlc-state.md`、`audit/`、`aidlc/spaces/<space>/intents/<YYMMDD>-<label>/`——与官方 Claude Code / Kiro shell 互通。
 
-## 验证
-- 单测：`node scripts/aidlc-state.test.mjs`（12 断言）。
-- 集成：Task 8/10 的断言命令（gate/next/report/audit 行为）。
-- 兼容性：`docs/COMPATIBILITY.md` 记录 v1 偏差与升级路径。
+1. **安装 preset**：复制 `preset/aidlc/` 到 `~/.dsh/.agent-presets/aidlc/`，新会话选择 **"AIDLC Conductor"** 预设。
+2. **加载插件**：按 [docs/USAGE-GUIDE.md §1.2](docs/USAGE-GUIDE.md) 用 `plugin/host.js` + `plugin/client.js` 重建动态插件（`cordis_define` + `cordis_run`）。
+3. **启动工作流**：`/aidlc intent dev my-project feature` 或模型工具 `aidlc_intent_create`。
+4. **推进**：`/aidlc route` → 执行 → `/aidlc commit <stage> <result>`（详见 [操作指南 §1.4](docs/USAGE-GUIDE.md)）。
 
-## v1 范围
-- 阶段：Initialization → Ideation → Inception → Construction（Operation 后补）。
-- persona：前 4 阶段 11 个（vendored 于 `reference/personas/`）。
-- 官方版本：aidlc-workflows v2 分支快照（vendored 锁定）。
+## 文档导航
+
+| 文档 | 内容 |
+|---|---|
+| [docs/DESIGN.md](docs/DESIGN.md) | 架构分层、状态模型、核心机制、平台兼容性设计、ADR |
+| [docs/USAGE-GUIDE.md](docs/USAGE-GUIDE.md) | 安装/启动、37 工具参考、斜杠命令、文件布局、流程示例、故障排查、Windows 验证清单 |
+| [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | 与官方 v2.3.0 的对齐矩阵（67 条 + 事件层终态）与升级路径 |
+| [docs/ACCEPTANCE-REPORT.md](docs/ACCEPTANCE-REPORT.md) | 验收报告（方案 C/D 双通道） |
+| [docs/VERIFICATION.md](docs/VERIFICATION.md) | 验证清单 |
+
+## 开发与测试
+
+```bash
+node scripts/aidlc-state.test.mjs    # 323 断言
+```
+
+引擎为纯函数，修改后按标记内联进 `plugin/host.js`（见 [DESIGN §2](docs/DESIGN.md)）。
+
+## 兼容性与版本
+
+- 对齐目标：官方 aidlc-workflows **v2.3.0** 标签。
+- 官方 vendored 内容（stages/personas/knowledge/state-format）位于 `preset/aidlc/reference/`。
+- 事件层：82 事件中 74 个有发射点，剩余 8 个为 DSH 架构性不可行（已文档化）。
+
+## 许可
+
+本仓库代码遵循 [MIT-0](LICENSE)（MIT No Attribution）。vendored 官方内容（`preset/aidlc/reference/`）来自 [awslabs/aidlc-workflows](https://github.com/awslabs/aidlc-workflows)，同样为 MIT-0。
+
+**致谢**：AWS AI-DLC 团队（[aidlc-workflows](https://github.com/awslabs/aidlc-workflows)）。

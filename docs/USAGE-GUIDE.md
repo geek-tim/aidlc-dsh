@@ -1,14 +1,28 @@
-# AIDLC v2 × DSH — 使用指南
+# AIDLC v2 × DSH — 操作指南
 
-日期：2026-08-16
-适用：DeepSeek Harness 内的 AIDLC 插件（aidc-2，pkg-31）；conductor 预设 `~/.dsh/.agent-presets/aidlc/`
+日期：2026-08-17（v2.3.0 对齐基线，D4 后）
+适用：DeepSeek Harness 内的 AIDLC 插件（动态插件：主插件 `aidl-2`，D4 MCP 桥 `mcpa-4`；重建后 ID 可能变化）；conductor 预设 `~/.dsh/.agent-presets/aidlc/`
 状态文件：`aidlc-state.md`（官方 schema v8）；记录目录：`aidlc/spaces/<space>/intents/<YYMMDD>-<label>/`
 
 ---
 
-## 1. 快速开始
+## 1. 安装与启动
 
-### 1.1 启动一个新工作流
+### 1.1 安装 preset（一次性）
+
+1. 把 `preset/aidlc/` 复制到 `~/.dsh/.agent-presets/aidlc/`（DSH 会话外目录，需完整文件权限）。
+2. 新建会话时选择 **"AIDLC Conductor"** 预设（preset_list / preset_resolve 可见 `aidlc`）。
+
+### 1.2 加载插件（每次 DSH 重启后重建）
+
+动态插件随 DSH 进程存活，**进程重启即丢失**——重启后按磁盘源码重建：
+
+1. 读 `plugin/host.js`（引擎已内联，含 37 个工具）与 `plugin/client.js`（UI 半）。
+2. `cordis_define`（kind=new，idPrefix 如 `aidl`；参数放顶层 `plugin`/`name`/`purpose`/`code`，code.host = host.js 全文，code.client = client.js 全文）。
+3. `cordis_run` 激活（Client 半可能需 UI 批准）。
+4. D4 MCP 桥（如需）：`plugin/host.js` 已含 `aidlc_mcp`，主插件重建后**无需**独立插件；若当前运行的是旧主插件，可单独重建独立 MCP 插件（见 `docs/DESIGN.md` DR2）。
+
+### 1.3 启动一个新工作流
 
 用模型工具（conductor 自动调用）：
 
@@ -24,7 +38,7 @@ aidlc_intent_create space=dev label=my-project scope=feature userInput="构建�
 
 创建后工作流在 **Initialization 0.1 workspace-scaffold** 运行；`aidlc-state.md`、空间 memory/knowledge 目录、`intents.json` 注册表行、`runtime-graph.json` 全部就位。
 
-### 1.2 推进工作流（核心循环）
+### 1.4 推进工作流（核心循环）
 
 ```
 /aidlc route        → 引擎发一个 typed directive（JSON）
@@ -42,26 +56,28 @@ aidlc_intent_create space=dev label=my-project scope=feature userInput="构建�
 | `{"kind":"complete","workflow":true}` | 工作流完成 | 收尾 |
 | `{"kind":"parked",...}` | 已暂停 | `/aidlc resume` |
 
-### 1.3 UI
+### 1.5 UI
 
 - 侧栏底部 **◈ AIDLC** 开关 → 打开可拖拽状态面板（5 阶段进度 + 当前/下一阶段 + 自治模式）。
 - 输入框上方 **AIDLC 进度条**（阶段色块 + 完成百分比），每 5 秒刷新。
+- 门禁徽章 + usage 段（会话用量）。
 
 ---
 
-## 2. 模型工具参考（27 个）
+## 2. 模型工具参考（37 个）
 
 ### 2.1 初始化与路由
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `aidlc_intent_create` | space*, label*, project, scope, userInput, cwd | 创建意图（0.1-0.3 自动）；写状态 + 注册表 + runtime-graph |
-| `aidlc_route` | cwd | 只读路由，发一个 typed directive |
-| `aidlc_commit` | stage*, result* (awaiting-approval\|completed\|rejected\|revised\|skipped), reason, cwd | 提交阶段结果；audit-first 原子；门禁阶段须先 HUMAN_TURN；review-requested 阶段须新鲜 REVIEW_COMPLETED |
+| `aidlc_intent_create` | space*, label*, project, scope, userInput, cwd | 创建意图（0.1-0.3 自动）；写状态 + 注册表 + runtime-graph；发射 WORKSPACE_*/SESSION_STARTED/PHASE_* 事件链 |
+| `aidlc_route` | cwd | 只读路由，发一个 typed directive（附 rules/conflicts/depth_guidance/goalDirective） |
+| `aidlc_commit` | stage*, result* (awaiting-approval\|completed\|rejected\|revised\|skipped), reason, cwd | 提交阶段结果；audit-first 原子；门禁阶段须先 HUMAN_TURN；review-requested 阶段须新鲜 REVIEW_COMPLETED；completed 后查 MEMORY_EMPTY/PRACTICES_DISCOVERED |
 | `aidlc_next` | target*, cwd | 顺序推进（严格校验，含未验证相位边界拒绝） |
-| `aidlc_report` | cwd | 状态总览（workflow/phase/stage/autonomy/进度/resume） |
+| `aidlc_report` | cwd | 状态总览（workflow/phase/stage/autonomy/进度/resume + Goal 段） |
 | `aidlc_stage_status` | stage, cwd | 单阶段状态（working/waiting/revised/complete/skipped/pending） |
-| `aidlc_scope_detect` | text* | 意图文本 → 9 scope 之一 + 阶段数 |
+| `aidlc_scope_detect` | text* | 意图文本 → 9 scope 之一 + 阶段数（SCOPE_DETECTED） |
+| `aidlc_resume` | cwd | 恢复 parked（WORKFLOW_UNPARKED）；非 parked 输出 G25 续接摘要（SESSION_RESUMED） |
 
 ### 2.2 门禁、批准与问题
 
@@ -70,47 +86,62 @@ aidlc_intent_create space=dev label=my-project scope=feature userInput="构建�
 | `aidlc_gate_check` | phase* → 产物存在性检查；通过则标记该相位 **Verified**（audit-first） |
 | `aidlc_questions` | action* (collect\|answer\|approve), stage*, text → `<record>/<phase>/<stage>-questions.md` 流程 |
 | `aidlc_human_turn` | text* → 记录真实人工决策（门禁 approve 前置条件，防自动批准） |
+| `aidlc_review` | action* (request\|complete), stage*, verdict, notes, round → receipt `<record>/<phase>/<stage>-review.md`；2 轮上限 → REVIEW_FREEZE_BLOCKED |
 
 ### 2.3 产物与传感器
 
 | 工具 | 说明 |
 |---|---|
-| `aidlc_artifact` | action* (create\|update), stage*, artifact*, text* → 注册表校验后写入 `<record>/<phase>/<artifact>` + ARTIFACT_CREATED/UPDATED |
-| `aidlc_sensor` | artifact*, path* → required-sections（≥2 H2；`unit-of-work-dependency` 还需无环 `units:` yaml）；`traceability.json` 走 traceability 检查（状态枚举/coverage⊆upstream/GAP/ORPHAN） |
+| `aidlc_artifact` | action* (create\|update), stage*, artifact*, text* → 注册表校验后写入 + ARTIFACT_CREATED/UPDATED；写后自动跑声明传感器 |
+| `aidlc_sensor` | artifact*, path*, claims → 6 传感器：required-sections（≥2 H2；unit-of-work-dependency 无环 units yaml）/ traceability / linter / upstream-coverage（≥80%）/ claims / type-check（tsc 解析）；fire_id 关联；>2000 行 → SENSOR_BUDGET_OVERRIDE + SENSOR_SKIPPED |
 
 ### 2.4 规则与学习
 
 | 工具 | 说明 |
 |---|---|
-| `aidlc_learnings` | text* → 追加 `<space>/memory/project.md` + RULE_LEARNED |
+| `aidlc_learnings` | text*, layer (org\|team\|project\|phase\|stage), sensorId → 追加 `<space>/memory/project.md` + RULE_LEARNED；promote 写对应层文件（PRACTICES_AFFIRMED）；sensorId 绑定传感器（SENSOR_PROPOSED） |
 
-### 2.5 生命周期机制（M3）
+### 2.5 生命周期机制
 
 | 工具 | 说明 |
 |---|---|
 | `aidlc_park` / `aidlc_resume` | reason → 插/删 runtime-only `Parked` 字段；parked 时 route 发 parked directive |
-| `aidlc_jump` | action* (resolve\|execute), target*, direction → 前跳标 [S]/后跳重置/重做；跨相位发 PHASE_* 事件 |
-| `aidlc_doctor` | cwd → 一致性诊断（版本守卫/checkbox 合法性/Verified-vs-产物） |
+| `aidlc_jump` | action* (resolve\|execute), target*, direction → 前跳标 [S]/后跳重置/重做；跨相位发 PHASE_* 事件；backward 检测可复用产物（ARTIFACT_REUSED） |
+| `aidlc_doctor` | cwd → 一致性诊断（版本守卫/checkbox 合法性/Verified-vs-产物/stage-graph 漂移） |
 | `aidlc_version` | cwd → 引擎契约（schema v8/33 阶段/82 事件） |
 | `aidlc_usage` | stage, tokensIn, tokensOut, model → 折叠进官方 `aidlc/.aidlc-sessions/usage-ledger.json` |
-| `aidlc_swarm` | action* (prepare\|check\|finalize), units, batch, claimed, results, requireReview → 确定性收敛裁判（SWARM_* 审计链） |
-| `aidlc_review` | action* (request\|complete), stage*, verdict, notes, round → receipt `<record>/<phase>/<stage>-review.md`；2 轮上限 |
-| `aidlc_worktree` | action* (list\|status\|create\|merge\|discard), name, repo → 只读经 shell 执行；写操作输出精确 git 命令 + WORKTREE_* 审计 |
+| `aidlc_swarm` | action* (prepare\|check\|resume\|finalize), units, batch, claimed, results, requireReview → 确定性收敛裁判（UNIT_*/SWARM_* 审计链；prepare 无 workflow 驱动时 SWARM_DEGRADED） |
+| `aidlc_worktree` | action* (list\|status\|create\|merge\|discard\|verify), name, repo → 只读经沙箱执行；写操作输出精确 git 命令 + WORKTREE_* 审计；verify 回查最近事件 |
 
-### 2.6 数据对齐（M4）
+### 2.6 数据与执行模型
 
 | 工具 | 说明 |
 |---|---|
-| `aidlc_intents` | action (list\|json\|check), space → `aidlc/spaces/<space>/intents.json`（UUIDv7 行） |
-| `aidlc_graph` | action* (compile\|validate), stageDir → vendored stage frontmatter 编译/漂移校验 |
+| `aidlc_intents` | action (list\|json\|check\|status\|complete), space → `aidlc/spaces/<space>/intents.json`（UUIDv7 行） |
+| `aidlc_graph` | action* (compile\|validate\|validate-grid), stageDir → vendored stage frontmatter 编译（RECOMPOSED）/漂移/scope 矩阵校验 |
 | `aidlc_tiers` | stage → 15 persona 的 tier 映射或单阶段 lead persona（模型路由提示） |
-| `aidlc_bolt` | action* (start\|complete\|fail\|set-autonomy\|stage-selection), bolt, mode, boltPlan → Bolt 控制 + Construction 阶段选择 |
+| `aidlc_bolt` | action* (start\|complete\|fail\|set-autonomy\|stage-selection\|halt\|release-merge\|status), bolt, mode, boltPlan → Bolt 控制 + Merge-Held + 派发事件链 |
+| `aidlc_compose` | action* (propose\|apply), iae/csu/ve/r/ua, projectType, decisions → ARS 作曲器：加权复合分 + band + EXECUTE/SKIP 网格 |
+| `aidlc_mob` | action* (prepare\|merge), stage, artifact → 2.4 mob 三角色贡献合并 |
+| `aidlc_config` | action (get\|set), key, value → Depth / Test Strategy / Review（DEPTH_CHANGED 等事件） |
 
-### 2.7 审计
+### 2.7 审计与统计
 
 | 工具 | 说明 |
 |---|---|
-| `aidlc_audit` | event*, text, stage → 追加官方 82 事件 JSON 行（audit-first） |
+| `aidlc_audit` | event*, text, stage → 追加官方 82 事件 JSON 行（audit-first）；fork/merge 记录 STATE_*/AUDIT_* 链 |
+| `aidlc_summary` | json → 官方 Session Summary（stages/by_phase/memory/sensors/learnings + duration；完成态 overlay） |
+| `aidlc_outcomes` | cwd → 工作区根 OUTCOMES.md 交接文档（不改状态不发射审计） |
+| `aidlc_replay` | cwd → 审计叙事回放（阶段/决策叙事） |
+| `aidlc_session_cost` | cwd → 只读会话成本视图 |
+
+### 2.8 扩展与外部系统
+
+| 工具 | 说明 |
+|---|---|
+| `aidlc_plugin` | action* (parse\|snippet\|compose), path → 官方 G23 插件格式：JSON manifest/贡献文件/旧式 frontmatter 解析；DSH preset 映射片段；多租户组合计划 |
+| `aidlc_codekb` | action* (link\|index\|query\|unlink\|repos), repo, dir, files, term → 工作区目录 → 知识库源（link.json + 递归扫描 + 真实源路径查询） |
+| `aidlc_mcp` | action* (configure\|connect\|call\|status\|disconnect), server, tool, args, cwd → MCP 桥：`aidlc/mcp.json` 清单 → stdio 服务器（JSON-RPC 2.0）→ 远端工具以 `aidlc_mcp_<server>_<tool>` 注册进本会话作用域 |
 
 ---
 
@@ -132,15 +163,17 @@ aidlc_intent_create space=dev label=my-project scope=feature userInput="构建�
 /aidlc version                       # 版本契约
 /aidlc usage [stage]                 # 用量折叠
 /aidlc review <request|complete> <stage> [verdict] [round]
-/aidlc swarm <prepare|check|finalize> ...
-/aidlc worktree <list|status|create|merge|discard> [name]
+/aidlc swarm <prepare|check|finalize|resume> ...
+/aidlc worktree <list|status|create|merge|discard|verify> [name]
 /aidlc intents [space]               # 意图注册表
 /aidlc tiers [stage]                 # persona tier
+/aidlc compose <iae> <csu> <ve> <r> <ua> [projectType]   # ARS 作曲器
+/aidlc init <label> [scope]          # 初始化工作区（默认 feature）
 ```
 
 每阶段还有运行器：`/aidlc-<stage-id>`（如 `/aidlc-requirements-analysis`）打印 directive + 阶段信息（number/phase/gate/mode/produces）。
 
-**Scope 入口命令**（对齐官方 `aidlc-<scope>` skills，scope 固定、免检测）：`/aidlc-bugfix [label]`、`/aidlc-feature [label]`、`/aidlc-mvp [label]`、`/aidlc-security-patch [label]`、`/aidlc-poc`、`/aidlc-refactor`、`/aidlc-infra`、`/aidlc-workshop`、`/aidlc-enterprise`——无状态时以该 scope 创建意图，有状态时输出 RESUME 摘要。另有两个专用入口：`/aidlc-init <label> [scope]`（初始化工作区，默认 feature）与 `/aidlc-compose <iae> <csu> <ve> <r> <ua> [projectType]`（ARS 作曲器，输出 EXECUTE/SKIP 网格）。各 scope 阶段数与官方矩阵一致：bugfix 7 / poc 8 / refactor 8 / security-patch 10 / infra 13 / mvp 23 / workshop 26 / feature·enterprise 33。
+**Scope 入口命令**（对齐官方 `aidlc-<scope>` skills，scope 固定、免检测）：`/aidlc-bugfix [label]`、`/aidlc-feature [label]`、`/aidlc-mvp [label]`、`/aidlc-security-patch [label]`、`/aidlc-poc`、`/aidlc-refactor`、`/aidlc-infra`、`/aidlc-workshop`、`/aidlc-enterprise`——无状态时以该 scope 创建意图，有状态时输出 RESUME 摘要。各 scope 阶段数与官方矩阵一致：bugfix 7 / poc 8 / refactor 8 / security-patch 10 / infra 13 / mvp 23 / workshop 26 / feature·enterprise 33。
 
 ---
 
@@ -149,6 +182,7 @@ aidlc_intent_create space=dev label=my-project scope=feature userInput="构建�
 ```
 <workspace>/
 ├── aidlc-state.md                        # 状态机（官方 schema v8，勿手改格式）
+├── OUTCOMES.md                           # 交接文档（aidlc_outcomes 生成）
 ├── aidlc/
 │   ├── spaces/
 │   │   └── <space>/
@@ -158,12 +192,17 @@ aidlc_intent_create space=dev label=my-project scope=feature userInput="构建�
 │   │       │       ├── <phase>/          # ideation|inception|construction|operation
 │   │       │       │   ├── <artifact>    # 产物（注册表校验）
 │   │       │       │   ├── <stage>-questions.md
-│   │       │       │   └── <stage>-review.md
+│   │       │       │   ├── <stage>-review.md
+│   │       │       │   ├── <stage>-mob/{lead,design,developer}.md
+│   │       │       │   └── <stage>.memory.md   # §13 日记（Interpretations/Deviations/Tradeoffs/Open questions）
 │   │       │       ├── audit/<host>-<clone>.md   # JSON 行审计分片
 │   │       │       └── runtime-graph.json        # 执行真值镜像
+│   │       ├── codekb/<repo>/             # D3：link.json + index.md
 │   │       ├── memory/                   # 规则层（org/team/project/phases）
 │   │       └── knowledge/                # Tier 2 团队知识
-│   └── .aidlc-sessions/usage-ledger.json # 用量账本
+│   ├── .aidlc-sessions/usage-ledger.json # 用量账本
+│   └── mcp.json                          # D4：MCP 服务器清单 {"servers":[{name,command,args,env}]}
+└── audit/                                # 会话级审计（旧布局，兼容）
 ```
 
 ---
@@ -215,6 +254,19 @@ aidlc_intent_create space=dev label=my-project scope=feature userInput="构建�
 /aidlc_swarm finalize claimed=u1 results=...
 ```
 
+### 5.5 MCP 接入（D4）
+
+```
+1. 在 <workspace>/aidlc/mcp.json 写服务器清单：
+   {"servers":[{"name":"echo","command":"node","args":["bin/mcp-echo-server.js"],"env":{}}]}
+2. aidlc_mcp configure   → 校验清单
+3. aidlc_mcp connect     → MCP_CONNECTED 1/1: echo: 2 tools（远端工具已注册）
+4. aidlc_mcp call echo echo '{"text":"hi"}'   → echo: hi
+   （或直接调用 aidlc_mcp_echo_echo / aidlc_mcp_echo_add）
+5. aidlc_mcp status      → 连接与工具数
+6. aidlc_mcp disconnect  → 终止子进程 + 注销工具（再调用报 unknown tool）
+```
+
 ---
 
 ## 6. 维护与故障排查
@@ -239,11 +291,13 @@ aidlc_intent_create space=dev label=my-project scope=feature userInput="构建�
 
 每个 JSON 行 = `{eventType, timestamp, ...fields}`；事件名必须属于 82 事件分类学（`aidlc_audit` 会拒绝未知名）。
 
-### 6.4 插件更新 / 回滚
+### 6.4 插件更新 / 回滚 / 重建
 
 - 更新：定义新 package → `cordis_run mode=update`（新 package 需 UI 批准）。
 - 回滚：`cordis_run mode=run` 指定旧 packageId。
 - 注意：**最终 package 必须同时带 host + client 两半**，否则 UI 消失。
+- 工具重名冲突：若报 "tool ... is already registered"，先 `cordis_stop` 旧插件再 run 新版本（见 §1.2 重建流程）。
+- DSH 重启：动态插件全部丢失，按 §1.2 从 `plugin/host.js`/`plugin/client.js` 重建。
 
 ### 6.5 官方互操作
 
@@ -253,10 +307,40 @@ aidlc_intent_create space=dev label=my-project scope=feature userInput="构建�
 
 ---
 
-## 7. 开发与测试
+## 7. 平台兼容性（Windows）
+
+插件**已按跨平台设计**，无 shell 硬编码、路径全部经 DSH fs 服务、preset 已按平台分流（Windows 下模型工具自动用 PowerShell 而非 bash）。静态核查结论：
+
+| 项 | 结论 |
+|---|---|
+| 工具执行 | ✅ 37 个工具全部为文本/JSON IO + DSH 服务调用，无平台差异 |
+| 状态/审计/产物 | ✅ 纯 UTF-8 文本，Windows 下正常读写 |
+| 外部命令 | ✅ 仅 git（worktree）、tsc（type-check 传感器，需 Node 环境装 TypeScript）、node（引擎测试 / MCP 服务器） |
+| MCP（D4） | ⚠️ `mcp.json` 的 `command` 直接 spawn：`.exe`（如 `node.exe`）可解析；**`.cmd`/`.bat` 包装器（如 `npx.cmd`）在 Windows 下无法直接 spawn**——请写 node 直接路径或 .exe |
+| 引擎测试 | ✅ `node scripts/aidlc-state.test.mjs`（323 断言）在 Windows Node LTS 下应全绿（纯函数、无 fs 副作用依赖平台） |
+
+**Windows 部署验证清单**（在 Windows 机器上按序执行）：
 
 ```
-node scripts/aidlc-state.test.mjs     # 151 断言全绿
+1. node -v                                   # ≥18（建议 LTS）
+2. 安装 preset：复制 preset/aidlc/ → %USERPROFILE%\.dsh\.agent-presets\aidlc\
+3. 启动 DSH，新会话选 "AIDLC Conductor" 预设
+4. node scripts/aidlc-state.test.mjs         # 期望 323 passed, 0 failed
+5. 重建插件（§1.2），跑一次完整流程：
+   /aidlc intent dev smoke feature
+   /aidlc route → /aidlc commit workspace-scaffold completed → /aidlc report
+6. MCP（可选）：写 aidlc/mcp.json 指向 node.exe 直接路径，connect 验证工具注册
+7. 确认会话模型工具为 pwsh（Windows 下 bash 自动禁用）
+```
+
+> 说明：本项目在 macOS 上开发与 e2e 验证；Windows 路径尚未实机验证，按上表清单验证后如有差异请反馈（状态文件布局与官方一致，预期无平台差异）。
+
+---
+
+## 8. 开发与测试
+
+```
+node scripts/aidlc-state.test.mjs     # 323 断言全绿
 ```
 
 引擎为纯函数（`scripts/aidlc-state.mjs`），修改后重新内联进插件：
@@ -266,4 +350,4 @@ node -e "...strip exports, splice between // ==== stateEngine begin/end ==== mar
 node -e "new Function(require('fs').readFileSync('plugin/host.js','utf8'))"   # 语法门禁
 ```
 
-然后按 `docs/superpowers/plans/` 各里程碑的验证清单在独立沙箱（aidlc-e2e-*）跑全链路。
+然后按 `docs/superpowers/plans/` 各里程碑的验证清单在独立沙箱（aidlc-e2e-*）跑全链路。设计细节见 `docs/DESIGN.md`；对齐矩阵见 `docs/COMPATIBILITY.md`。

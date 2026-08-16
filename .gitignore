@@ -13,3 +13,7 @@ aidlc-e2e-b
 tank-shooter-game
 
 aidlc-e2e-c
+
+# runtime workspace data (not part of the plugin)
+aidlc/
+audit/
