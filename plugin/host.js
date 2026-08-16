@@ -2800,7 +2800,7 @@ function memoryEmptyStages(parsed, memoryEntriesByStage) {
     harness.registerTool(ctx, tool('aidlc_version',
       'Report the engine version contract: state schema version, stage count, event taxonomy size, tool surface.',
       { cwd: { type: 'string' } },
-      async () => `AIDLC DSH integration — state schema v${STATE_VERSION}, ${STAGES.length} stages / 5 phases, ${EVENTS.length} audit events, 23 tools. Engine inlined from scripts/aidlc-state.mjs.`))
+      async () => `AIDLC DSH integration — state schema v${STATE_VERSION}, ${STAGES.length} stages / 5 phases, ${EVENTS.length} audit events, 35 tools. Engine inlined from scripts/aidlc-state.mjs.`))
 
     harness.registerTool(ctx, tool('aidlc_usage',
       'Fold a session usage entry into the official usage ledger (aidlc/.aidlc-sessions/usage-ledger.json, schemaVersion 1: totals + byStage + byModel). No audit event — the ledger is the record.',
@@ -3484,6 +3484,7 @@ function memoryEmptyStages(parsed, memoryEntriesByStage) {
             const plan = swarmPrepare(units, { batch: parseInt(args[3], 10) || 4 })
             if (!plan.valid) return `SWARM_REJECTED: ${plan.error}`
             await appendAudit(cwd, 'SWARM_STARTED', { units: units.join(',') })
+            for (const u of units) await appendAudit(cwd, 'UNIT_STARTED', { unit: u, stage: st.parsed.fields['Current Stage'] || '' })
             return `SWARM_PREPARED: ${plan.batches.length} batches`
           }
           return `swarm action ${args[1]} requires structured input — use the aidlc_swarm tool`
