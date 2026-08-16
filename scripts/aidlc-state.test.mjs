@@ -527,7 +527,7 @@ check('depth guidance minimal', dg.depth === 'minimal' && dg.stage === 'requirem
 check('depth guidance fallback', depthGuidance('bogus', 'x').depth === 'standard')
 
 // ── A2: runtime summary / memory headings / deep graph ────────────────────────
-import { parseMemoryHeadings, fireId, runtimeStageRow, runtimeGraphFull, durationMinutes, runtimeSummary, renderSummary, findTsconfig, typeCheckPlan, typeCheckCheck, completedStateOverlay, runtimeSummaryWithOverlay, memoryEmptyStages } from './aidlc-state.mjs'
+import { parseMemoryHeadings, fireId, runtimeStageRow, runtimeGraphFull, durationMinutes, runtimeSummary, renderSummary, findTsconfig, typeCheckPlan, typeCheckCheck, completedStateOverlay, runtimeSummaryWithOverlay, memoryEmptyStages, sensorBudgetExceeded, reusableArtifacts } from './aidlc-state.mjs'
 
 const mem = parseMemoryHeadings('## Interpretations\n- note A\n\n## Deviations\n- dev B\n<!-- comment -->\n\n## Tradeoffs\n> quote only\n- trade C\n\n## Open questions\n- q D\n')
 check('memory headings counts', mem.interpretations === 1 && mem.deviations === 1 && mem.tradeoffs === 1 && mem.open_questions === 1 && mem.total === 4)
@@ -585,6 +585,15 @@ check('overlay counts never-started rows', ovSum2.stages.total === 3 && ovSum2.s
 check('overlay with Running no-op', JSON.stringify(runtimeSummaryWithOverlay(sumGraph, runningState)) === JSON.stringify(sum))
 check('memory-empty flags approved zero-entry', JSON.stringify(memoryEmptyStages(completedState, { 'workspace-scaffold': 0, 'intent-capture': 0 })) === '["workspace-scaffold"]')
 check('memory-empty skips populated', memoryEmptyStages(completedState, { 'workspace-scaffold': 3 }).length === 0)
+
+// ── D1: remaining emission helpers ─────────────────────────────────────────────
+const small = 'a\nb'
+const big = Array(2501).fill('x').join('\n')
+check('sensor budget under cap', sensorBudgetExceeded(small).exceeded === false && sensorBudgetExceeded(small).lines === 2)
+check('sensor budget over cap', sensorBudgetExceeded(big).exceeded === true && sensorBudgetExceeded(big).cap === 2000)
+check('sensor budget custom cap', sensorBudgetExceeded('a\nb\nc', 2).exceeded === true)
+check('reusable artifacts filters existing', JSON.stringify(reusableArtifacts('intent-capture', ['intent-statement', 'stakeholder-map', 'unrelated'])) === '["intent-statement","stakeholder-map"]')
+check('reusable artifacts none', reusableArtifacts('intent-capture', []).length === 0)
 
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

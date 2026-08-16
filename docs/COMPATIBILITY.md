@@ -100,6 +100,15 @@
 55. **健康/护栏/派发事件**：✅ B 级落地——`aidlc_doctor` 完成时发射 HEALTH_CHECKED（request/details）；`aidlc_route` 解析规则束时发射 GUARDRAIL_LOADED（scope/path/rule_count）；`aidlc_bolt release-merge` 发射 MERGE_DISPATCH_INVOKED + MERGE_DISPATCH_RETURNED 成对（官方 dispatch-event 括号语义）。
 56. **fire_id 关联码**：✅ C 级落地（C4）——`aidlc_sensor` 与 `aidlc_artifact` 自动传感器按官方"按 Fire id 配对"语义：SENSOR_FIRED 生成 8-hex `fire_id`，SENSOR_PASSED/FAILED 回显同一码；runtime-graph sensor_firings 填充回退 `fireId()`。
 57. **completed-state overlay**：✅ C 级落地（C3）——`completedStateOverlay(parsed)`（Status=Completed 时 [x]→approved、非 SKIP 标记→pending、[S]→排除）+ `runtimeSummaryWithOverlay(graph, parsed)`（覆盖单实例行 outcome + 补入从未开始的 EXECUTE 行 + duration 保持 graph 最新 completed_at）；`aidlc_summary`/`outcomes`/`replay`/`session_cost` 全部接入。`memoryEmptyStages` 提供 MEMORY_EMPTY 检查的引擎侧判定。
+58. **ARTIFACT_REUSED**：✅ D 级落地（D1）——`aidlc_jump execute backward` 检测目标阶段已存在产物（`reusableArtifacts` 引擎函数：注册表 produces ∩ 磁盘文件），发射 {stage, artifacts}，对齐官方 reuse-artifact 决策。
+59. **ERROR_LOGGED**：✅ D 级落地（D1）——tool() 包装器 catch 路径经 `appendAuditBestEffort`（无工作流静默）发射 {tool, error}，对齐官方 error() helper；失败不阻断原工具。
+60. **MERGE_DISPATCH_FALLBACK**：✅ D 级落地（D1）——`aidlc_bolt release-merge` 无可用 bolt plan（无参数/解析空/无 bolts 标记）时发射 {bolt, reason:'bolt-plan-missing', defaults:'org defaults'} 并回退，对齐官方 dispatch-event FALLBACK。
+61. **SENSOR_BUDGET_OVERRIDE**：✅ D 级落地（D1）——`aidlc_sensor` 输入 >2000 行（`sensorBudgetExceeded` 引擎函数，官方三层预算简化单层）发射 {sensor, cap, observed} 并返回 SENSOR_SKIPPED。
+62. **SENSOR_PROPOSED**：✅ D 级落地（D1）——`aidlc_learnings` 可选 `sensorId` 参数绑定项目级传感器，发射 {sensor, stage}，对齐官方 learning-gate persist。
+63. **UNIT_RESUMED**：✅ D 级落地（D1）——`aidlc_swarm resume <unit>` 子动作发射 {unit, stage}，对齐官方 unit resume（暂停单元显式恢复）。
+64. **SWARM_DEGRADED**：✅ D 级落地（D1）——`aidlc_swarm prepare` 探测 workflow 驱动服务不可用（`ctx.get('workflow') === undefined`）发射 {requested:'workflow', fallback:'subagent'}，对齐官方 loud-degrade。
+
+**事件层终态**：82 事件中 74 个有发射点（A 级 3 + B 级 33 + C 级 4 + D 级 7 + M1-M8 基线 27）；剩余 8 个为架构性不可行（SESSION_COMPACTED/SESSION_ENDED 无 DSH 会话钩子、REVIEWER_SCOPE_BLOCKED 无 per-unit reviewer 域、PLUGIN_SELECTION_CHANGED 无插件选择机制、SUMMARY_CONFIRMATION_RECORDED 无 consolidated-summary、RECOVERY_COMPLETED 无 compaction 确认、PRACTICES_OVERRIDE/SECTION_EMPTY 简化 practices 无回退路径）——仅文档化不实现。
 
 ## 5. 升级路径
 

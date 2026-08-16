@@ -2046,7 +2046,22 @@ function memoryEmptyStages(parsed, memoryEntriesByStage) {
   }
   return out
 }
-// ==== stateEngine end ====// ==== stateEngine end ====
+
+// ==== D1: remaining emission helpers (B/C follow-up) ─────────────────────────
+
+/** Sensor budget check (official three-layer cap model, simplified single layer). */
+function sensorBudgetExceeded(text, cap = 2000) {
+  const lines = String(text || '').split('\n').length
+  return { exceeded: lines > cap, lines, cap }
+}
+
+/** Declared produces of a stage that already exist on disk (official ARTIFACT_REUSED basis). */
+function reusableArtifacts(stageId, existingFiles) {
+  const produces = ARTIFACT_REGISTRY[stageId] || []
+  const set = new Set(existingFiles || [])
+  return produces.filter(a => set.has(a))
+}
+// ==== stateEngine end ====// ==== stateEngine end ====// ==== stateEngine end ====
 
 
 
@@ -2092,6 +2107,17 @@ function memoryEmptyStages(parsed, memoryEntriesByStage) {
       const info = await fs.stat(target)
       const prev = info ? (await fs.readText(target)).replace(/\n?$/, '\n') : ''
       await fs.writeText(target, prev + auditJson(event, fields) + '\n')
+    }
+
+    // D1: best-effort audit — emits only when a workflow exists (no state → silent no-op).
+    // Used by ERROR_LOGGED and other failure-path emitters that must not crash the tool.
+    async function appendAuditBestEffort(cwd, event, fields) {
+      try {
+        const st = await readState(cwd)
+        if (!st) return false
+        await appendAudit(cwd, event, fields)
+        return true
+      } catch (e) { return false }
     }
 
     async function readAuditLines(cwd) {
@@ -2266,7 +2292,16 @@ function memoryEmptyStages(parsed, memoryEntriesByStage) {
       description,
       parameters,
       output: { schema: { type: 'string' }, render(_a, v) { return [{ type: 'text', text: String(v) }] } },
-      async execute(args) { return String(await execute(args || {})) },
+      async execute(args) {
+        try {
+          return String(await execute(args || {}))
+        } catch (error) {
+          // D1: ERROR_LOGGED — official error() helper parity (best-effort; no workflow → silent)
+          const cwd = (args && args.cwd) || '.'
+          await appendAuditBestEffort(cwd, 'ERROR_LOGGED', { tool: name, error: String((error && error.message) || error) })
+          throw error
+        }
+      },
     })
 
     harness.registerTool(ctx, tool('aidlc_intent_create',
@@ -2467,6 +2502,12 @@ function memoryEmptyStages(parsed, memoryEntriesByStage) {
         // (official: pair by Fire id, not by row index)
         const fire_id = fireId()
         await appendAudit(cwd, 'SENSOR_FIRED', { artifact: args.artifact, sensor, fire_id })
+        // D1: SENSOR_BUDGET_OVERRIDE — official three-layer cap model (simplified single layer)
+        const budget = sensorBudgetExceeded(text, 2000)
+        if (budget.exceeded) {
+          await appendAudit(cwd, 'SENSOR_BUDGET_OVERRIDE', { sensor, cap: budget.cap, observed: budget.lines, fire_id })
+          return `SENSOR_SKIPPED: ${args.artifact} exceeds budget (${budget.lines} lines > cap ${budget.cap}) — SENSOR_BUDGET_OVERRIDE recorded.`
+        }
         if (sensor === 'traceability') {
           const r = traceabilityCheck(text)
           await appendAudit(cwd, r.pass ? 'SENSOR_PASSED' : 'SENSOR_FAILED', { artifact: args.artifact, sensor, reason: r.reason, fire_id })
@@ -2533,8 +2574,8 @@ function memoryEmptyStages(parsed, memoryEntriesByStage) {
       }))
 
     harness.registerTool(ctx, tool('aidlc_learnings',
-      '§13 learnings ritual (simplified): append a confirmed learning to <space>/memory/project.md and emit RULE_LEARNED. promote <layer> (org|team|project|phase|stage) writes it to that layer file instead (practices-promote).',
-      { text: { type: 'string', required: true }, layer: { type: 'string' }, cwd: { type: 'string' } },
+      '§13 learnings ritual (simplified): append a confirmed learning to <space>/memory/project.md and emit RULE_LEARNED. promote <layer> (org|team|project|phase|stage) writes it to that layer file instead (practices-promote). sensorId binds a project-tier sensor manifest to the originating stage (SENSOR_PROPOSED).',
+      { text: { type: 'string', required: true }, layer: { type: 'string' }, sensorId: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
         const cwd = args.cwd || '.'
         const st = await readState(cwd)
@@ -2551,6 +2592,12 @@ function memoryEmptyStages(parsed, memoryEntriesByStage) {
         // gate (official practices-promote: content promoted to team.md + project.md)
         if (layer === 'team') {
           await appendAudit(cwd, 'PRACTICES_AFFIRMED', { sections_written: 1 })
+        }
+        // D1: SENSOR_PROPOSED — learning installs a sensor binding (official learning-gate persist)
+        if (args.sensorId) {
+          const stage = st.parsed.fields['Current Stage'] || ''
+          await appendAudit(cwd, 'SENSOR_PROPOSED', { sensor: args.sensorId, stage })
+          return `RULE_LEARNED (${layer}): ${file} + SENSOR_PROPOSED (${args.sensorId})`
         }
         return `RULE_LEARNED (${layer}): ${file}`
       }))
@@ -2598,7 +2645,15 @@ function memoryEmptyStages(parsed, memoryEntriesByStage) {
           await appendAudit(cwd, 'BOLT_COMPLETED', { bolt: args.bolt || 'bolt-1', merge_held: false })
           // B1: MERGE_DISPATCH — Bolt-merge strategy dispatch (official aidlc-bolt.ts
           // dispatch-event; INVOKED pre-call, RETURNED on successful parse)
-          await appendAudit(cwd, 'MERGE_DISPATCH_INVOKED', { bolt: args.bolt || 'bolt-1', practices_section: 'org defaults' })
+          const boltNo = parseInt(String(args.bolt || '1').replace(/\D/g, '') || '1', 10)
+          const selected = boltStages(args.boltPlan || '', boltNo)
+          // D1: MERGE_DISPATCH_FALLBACK — no usable bolt plan → org defaults (official FALLBACK)
+          const planMissing = !args.boltPlan || selected.length === 0 || (args.boltPlan && !/\bbolt[s]?:/i.test(args.boltPlan))
+          await appendAudit(cwd, 'MERGE_DISPATCH_INVOKED', { bolt: args.bolt || 'bolt-1', practices_section: planMissing ? 'org defaults' : 'team practices' })
+          if (planMissing) {
+            await appendAudit(cwd, 'MERGE_DISPATCH_FALLBACK', { bolt: args.bolt || 'bolt-1', reason: 'bolt-plan-missing', defaults: 'org defaults' })
+            return `RELEASE_MERGE: ${args.bolt || 'bolt-1'} — Merge-Held cleared; BOLT_COMPLETED + MERGE_DISPATCH_FALLBACK (no bolt plan) recorded.`
+          }
           await appendAudit(cwd, 'MERGE_DISPATCH_RETURNED', { bolt: args.bolt || 'bolt-1', strategy: 'merge', target_branch: 'main', confidence: 'high', notes: 'release-merge' })
           return `RELEASE_MERGE: ${args.bolt || 'bolt-1'} — Merge-Held cleared; BOLT_COMPLETED recorded.`
         }
@@ -2759,6 +2814,18 @@ function memoryEmptyStages(parsed, memoryEntriesByStage) {
           const out = jumpExecute(st.text, st.parsed, args.target, dir)
           for (const e of out.events) await appendAudit(cwd, e.event, e.fields)
           await writeState(cwd, out.text)
+          // D1: ARTIFACT_REUSED — backward jump reusing existing produces (official reuse-artifact)
+          if (dir === 'backward') {
+            try {
+              const rec = await recordPath(st.parsed, stageOf(args.target))
+              const dirEntries = await fs.listDir(await fs.resolve(rec, { cwd }))
+              const existing = dirEntries.filter(e => e.type === 'file').map(e => e.name)
+              const reusable = reusableArtifacts(args.target, existing)
+              if (reusable.length) {
+                await appendAudit(cwd, 'ARTIFACT_REUSED', { stage: args.target, artifacts: reusable.join(',') })
+              }
+            } catch (e) { /* reuse check best-effort */ }
+          }
           return `JUMPED ${dir} to ${args.target}; events: ${out.events.map(e => e.event).join(', ')}`
         }
         return `unknown action ${args.action} (resolve|execute)`
@@ -2833,7 +2900,7 @@ function memoryEmptyStages(parsed, memoryEntriesByStage) {
       }))
 
     harness.registerTool(ctx, tool('aidlc_swarm',
-      'Swarm convergence referee (deterministic): prepare (plan batches + SWARM_STARTED), check (single-unit verdict), finalize (re-verify claimed units + merge + SWARM_* trail).',
+      'Swarm convergence referee (deterministic): prepare (plan batches + SWARM_STARTED + SWARM_DEGRADED when the workflow driver is unavailable), check (single-unit verdict), resume (explicit UNIT_RESUMED for a paused unit), finalize (re-verify claimed units + merge + SWARM_* trail).',
       { action: { type: 'string', required: true }, units: { type: 'string' }, batch: { type: 'number' }, claimed: { type: 'string' }, results: { type: 'string' }, requireReview: { type: 'boolean' }, cwd: { type: 'string' } },
       async (args) => {
         const cwd = args.cwd || '.'
@@ -2841,12 +2908,24 @@ function memoryEmptyStages(parsed, memoryEntriesByStage) {
         if (!st) return 'NO_STATE: run aidlc_intent_create (or /aidlc intent) first.'
         if (args.action === 'prepare') {
           const units = (args.units || '').split(',').map(s => s.trim()).filter(Boolean)
+          // D1: SWARM_DEGRADED — AIDLC_USE_SWARM requested but workflow driver unavailable
+          // (official loud-degrade: subagent floor fallback)
+          if (ctx.get('workflow') === undefined) {
+            await appendAudit(cwd, 'SWARM_DEGRADED', { requested: 'workflow', fallback: 'subagent' })
+          }
           const plan = swarmPrepare(units, { batch: args.batch || 4 })
           if (!plan.valid) return `SWARM_REJECTED: ${plan.error}`
           await appendAudit(cwd, 'SWARM_STARTED', { units: units.join(','), batch: plan.batch })
           // B1: per-unit lifecycle (official inline per-unit stage ledger)
           for (const u of units) await appendAudit(cwd, 'UNIT_STARTED', { unit: u, stage: st.parsed.fields['Current Stage'] || '' })
           return `SWARM_PREPARED: ${plan.batches.length} batches (${units.length} units, batch=${plan.batch})`
+        }
+        if (args.action === 'resume') {
+          // D1: UNIT_RESUMED — explicit resume of a paused unit (official aidlc-state.ts unit resume)
+          const unit = (args.units || '').trim()
+          if (!unit) return 'resume requires units (the paused unit id)'
+          await appendAudit(cwd, 'UNIT_RESUMED', { unit, stage: st.parsed.fields['Current Stage'] || '' })
+          return `UNIT_RESUMED: ${unit}`
         }
         if (args.action === 'check') {
           if (!args.units || !args.results) return 'check requires units + results (JSON {unit: {green, tampered}} or csv unit=green,tampered)'
@@ -2882,7 +2961,7 @@ function memoryEmptyStages(parsed, memoryEntriesByStage) {
           await appendAudit(cwd, 'SWARM_COMPLETED', { merged: verdict.merged.join(','), failed: verdict.failed.join(',') })
           return `SWARM_FINALIZED: merged=[${verdict.merged.join(',')}] failed=[${verdict.failed.join(',')}] reasons=${JSON.stringify(verdict.reasons)}`
         }
-        return `unknown action ${args.action} (prepare|check|finalize)`
+        return `unknown action ${args.action} (prepare|check|resume|finalize)`
       }))
 
     harness.registerTool(ctx, tool('aidlc_review',

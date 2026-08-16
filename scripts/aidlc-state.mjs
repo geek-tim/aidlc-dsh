@@ -2043,4 +2043,19 @@ export function memoryEmptyStages(parsed, memoryEntriesByStage) {
   }
   return out
 }
+
+// ==== D1: remaining emission helpers (B/C follow-up) ─────────────────────────
+
+/** Sensor budget check (official three-layer cap model, simplified single layer). */
+export function sensorBudgetExceeded(text, cap = 2000) {
+  const lines = String(text || '').split('\n').length
+  return { exceeded: lines > cap, lines, cap }
+}
+
+/** Declared produces of a stage that already exist on disk (official ARTIFACT_REUSED basis). */
+export function reusableArtifacts(stageId, existingFiles) {
+  const produces = ARTIFACT_REGISTRY[stageId] || []
+  const set = new Set(existingFiles || [])
+  return produces.filter(a => set.has(a))
+}
 // ==== stateEngine end ====
