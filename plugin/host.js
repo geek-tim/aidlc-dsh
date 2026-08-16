@@ -1,0 +1,377 @@
+return {
+  apply(ctx) {
+    const fs = ctx.get('fs')
+    if (fs === undefined) return
+
+        // ==== stateEngine begin (inlined from scripts/aidlc-state.mjs) ====
+const STATE_VERSION = '8'
+
+const PHASES = [
+  { id: 'initialization', label: 'Initialization' },
+  { id: 'ideation', label: 'Ideation' },
+  { id: 'inception', label: 'Inception' },
+  { id: 'construction', label: 'Construction' },
+  { id: 'operation', label: 'Operation' },
+]
+
+const STAGES = [
+  { id: 'workspace-scaffold', phase: 'initialization', number: '0.1', execution: 'ALWAYS', mode: 'inline' },
+  { id: 'workspace-detection', phase: 'initialization', number: '0.2', execution: 'ALWAYS', mode: 'inline' },
+  { id: 'state-init', phase: 'initialization', number: '0.3', execution: 'ALWAYS', mode: 'inline' },
+  { id: 'intent-capture', phase: 'ideation', number: '1.1', execution: 'ALWAYS', mode: 'inline' },
+  { id: 'market-research', phase: 'ideation', number: '1.2', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'feasibility', phase: 'ideation', number: '1.3', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'scope-definition', phase: 'ideation', number: '1.4', execution: 'ALWAYS', mode: 'inline' },
+  { id: 'team-formation', phase: 'ideation', number: '1.5', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'rough-mockups', phase: 'ideation', number: '1.6', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'approval-handoff', phase: 'ideation', number: '1.7', execution: 'ALWAYS', mode: 'inline' },
+  { id: 'reverse-engineering', phase: 'inception', number: '2.1', execution: 'CONDITIONAL', mode: 'pipeline' },
+  { id: 'practices-discovery', phase: 'inception', number: '2.2', execution: 'CONDITIONAL', mode: 'subagent' },
+  { id: 'requirements-analysis', phase: 'inception', number: '2.3', execution: 'ALWAYS', mode: 'inline' },
+  { id: 'user-stories', phase: 'inception', number: '2.4', execution: 'CONDITIONAL', mode: 'mob' },
+  { id: 'refined-mockups', phase: 'inception', number: '2.5', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'domain-design', phase: 'inception', number: '2.6', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'units-generation', phase: 'inception', number: '2.7', execution: 'ALWAYS', mode: 'inline' },
+  { id: 'contract-design', phase: 'inception', number: '2.8', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'delivery-planning', phase: 'inception', number: '2.9', execution: 'ALWAYS', mode: 'inline' },
+  { id: 'functional-design', phase: 'construction', number: '3.1', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'nfr-requirements', phase: 'construction', number: '3.2', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'nfr-design', phase: 'construction', number: '3.3', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'infrastructure-design', phase: 'construction', number: '3.4', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'code-generation', phase: 'construction', number: '3.5', execution: 'ALWAYS', mode: 'subagent' },
+  { id: 'build-and-test', phase: 'construction', number: '3.6', execution: 'ALWAYS', mode: 'inline' },
+  { id: 'ci-pipeline', phase: 'construction', number: '3.7', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'deployment-pipeline', phase: 'operation', number: '4.1', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'environment-provisioning', phase: 'operation', number: '4.2', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'deployment-execution', phase: 'operation', number: '4.3', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'observability-setup', phase: 'operation', number: '4.4', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'incident-response', phase: 'operation', number: '4.5', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'performance-validation', phase: 'operation', number: '4.6', execution: 'CONDITIONAL', mode: 'inline' },
+  { id: 'feedback-optimization', phase: 'operation', number: '4.7', execution: 'CONDITIONAL', mode: 'inline' },
+]
+
+// Phase-boundary gate artifact map (v1 curated set; align with official artifact
+// vocabulary in Task 11). Paths are relative to <record>/<phase>/.
+const GATE_ARTIFACTS = {
+  ideation: ['intent-statement', 'scope-document', 'initiative-brief'],
+  inception: ['requirements', 'unit-of-work', 'bolt-plan', 'traceability'],
+  construction: ['test-results', 'quality-report', 'traceability'],
+}
+
+function stageOrder(stageId) {
+  return STAGES.findIndex(s => s.id === stageId)
+}
+
+function gateRequired(phaseId) {
+  return GATE_ARTIFACTS[phaseId] || []
+}
+
+function phaseLabel(phaseId) {
+  const p = PHASES.find(x => x.id === phaseId)
+  return p ? p.label : phaseId
+}
+
+function defaultState({ project, projectType, scope, cwd, space, label, depth = 'Standard', testStrategy = 'Standard' }) {
+  const now = new Date()
+  const execute = STAGES.filter(s => s.phase !== 'operation').map(s => s.number)
+  const skip = STAGES.filter(s => s.phase === 'operation').map(s => `${s.number}: phase not in v1 scope`)
+  const lines = []
+  lines.push('# AI-DLC State Tracking')
+  lines.push('')
+  lines.push('## Project Information')
+  lines.push(`- **Project**: ${project}`)
+  lines.push(`- **Project Type**: ${projectType}`)
+  lines.push(`- **Scope**: ${scope}`)
+  lines.push(`- **Start Date**: ${now.toISOString()}`)
+  lines.push(`- **State Version**: ${STATE_VERSION}`)
+  lines.push('- **Active Agent**: aidlc-product-agent')
+  lines.push('- **Worktree Path**: ')
+  lines.push('- **Bolt Refs**: ')
+  lines.push('- **Practices Affirmed Timestamp**: ')
+  lines.push('')
+  lines.push('## Scope Configuration')
+  lines.push(`- **Stages to Execute**: ${execute.join(', ')}`)
+  lines.push(`- **Stages to Skip**: ${skip.join(', ')}`)
+  lines.push(`- **Depth**: ${depth}`)
+  lines.push(`- **Test Strategy**: ${testStrategy}`)
+  lines.push('')
+  lines.push('## Workspace State')
+  lines.push(`- **Project Root**: ${cwd}`)
+  lines.push('- **Languages**: (detected at 0.2)')
+  lines.push('- **Frameworks**: (detected at 0.2)')
+  lines.push('- **Build System**: (detected at 0.2)')
+  lines.push('')
+  lines.push('## Execution Plan Summary')
+  lines.push(`- **Total Stages**: ${execute.length}`)
+  lines.push('- **Completed**: 0')
+  lines.push('- **In Progress**: workspace-scaffold')
+  lines.push('')
+  lines.push('## Runtime State')
+  lines.push('- **Revision Count**: 1')
+  lines.push(`- **Active Space**: ${space}`)
+  lines.push(`- **Intent Label**: ${label}`)
+  lines.push('')
+  lines.push('## Phase Progress')
+  lines.push('')
+  for (const p of PHASES) {
+    lines.push(`- **${p.label}**: ${p.id === 'initialization' ? 'Active' : p.id === 'operation' ? 'Skipped' : 'Pending'}`)
+  }
+  lines.push('')
+  lines.push('## Stage Progress')
+  for (const p of PHASES) {
+    lines.push('')
+    lines.push(`### ${p.label.toUpperCase()} PHASE`)
+    for (const s of STAGES.filter(x => x.phase === p.id)) {
+      const exe = s.phase === 'operation' ? 'SKIP: phase not in v1 scope' : 'EXECUTE'
+      const mark = s.id === 'workspace-scaffold' ? '-' : ' '
+      lines.push(`- [${mark}] ${s.id} — ${exe}`)
+    }
+  }
+  lines.push('')
+  lines.push('## Current Status')
+  lines.push('- **Lifecycle Phase**: INITIALIZATION')
+  lines.push('- **Current Stage**: workspace-scaffold')
+  lines.push('- **Next Stage**: workspace-detection')
+  lines.push('- **Status**: Running')
+  lines.push('- **Construction Autonomy Mode**: unset')
+  lines.push(`- **Last Updated**: ${now.toISOString()}`)
+  lines.push('')
+  lines.push('## Session Resume Point')
+  lines.push('- **Last Completed Stage**: ')
+  lines.push('- **Next Action**: Execute stage 0.1 workspace-scaffold (auto)')
+  lines.push('- **Pending Artifacts**: none')
+  return lines.join('\n') + '\n'
+}
+
+function parseState(text) {
+  const state = { fields: {}, phases: {}, checkboxes: {} }
+  let section = ''
+  for (const line of text.split('\n')) {
+    const h = line.match(/^## (.+)$/)
+    if (h) { section = h[1]; continue }
+    const f = line.match(/^- \*\*([^*]+)\*\*: ?(.*)$/)
+    if (f && section) {
+      if (section === 'Phase Progress') state.phases[f[1].trim()] = f[2].trim()
+      else state.fields[f[1].trim()] = f[2].trim()
+      continue
+    }
+    const cb = line.match(/^- \[(.)\] ([a-z0-9-]+) — (.*)$/)
+    if (cb && section === 'Stage Progress') state.checkboxes[cb[2]] = cb[1]
+  }
+  return state
+}
+
+function auditEntry(text) {
+  const d = new Date()
+  const pad = n => String(n).padStart(2, '0')
+  return `- ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${text}`
+}
+    // ==== stateEngine end ====
+
+    const stageOf = (slug) => { const s = STAGES.find(x => x.id === slug); return s ? s.phase : '' }
+
+    const stateFile = 'aidlc-state.md'
+
+    async function readState(cwd) {
+      const target = await fs.resolve(stateFile, { cwd })
+      const info = await fs.stat(target)
+      if (!info) return null
+      const text = await fs.readText(target)
+      return { text, parsed: parseState(text) }
+    }
+
+    async function writeState(cwd, content) {
+      const target = await fs.resolve(stateFile, { cwd })
+      await fs.writeText(target, content)
+    }
+
+    async function appendAudit(cwd, text) {
+      const d = new Date()
+      const pad = n => String(n).padStart(2, '0')
+      const shard = `audit/${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.md`
+      const target = await fs.resolve(shard, { cwd })
+      const info = await fs.stat(target)
+      const prev = info ? (await fs.readText(target)).replace(/\n?$/, '\n') : ''
+      await fs.writeText(target, prev + auditEntry(text) + '\n')
+    }
+
+    async function detectProjectType(cwd) {
+      const root = await fs.resolve('.', { cwd })
+      const entries = await fs.listDir(root)
+      const names = entries.map(e => e.name || '')
+      const codeHints = names.some(n => /\.(ts|js|py|java|go|rs|rb|php|cs|c|h|cpp|kt|swift)$/i.test(n))
+      const configHints = names.some(n => /^(package\.json|pyproject\.toml|go\.mod|Cargo\.toml|pom\.xml|build\.gradle|requirements\.txt|tsconfig\.json|composer\.json)$/i.test(n))
+      return codeHints || configHints ? 'Brownfield' : 'Greenfield'
+    }
+
+    async function recordPath(parsed, phaseId) {
+      const space = parsed.fields['Active Space'] || 'dev'
+      const label = parsed.fields['Intent Label'] || 'intent'
+      const base = `aidlc/spaces/${space}/intents/${label}`
+      return phaseId ? `${base}/${phaseId}` : base
+    }
+
+    function updateStateText(text, parsed, patch) {
+      let out = text
+      const replaceField = (name, value) => {
+        const re = new RegExp(`(^- \\*\\*${name}\\*\\*: ).*$`, 'm')
+        out = re.test(out) ? out.replace(re, `$1${value}`) : out
+      }
+      for (const [slug, mark] of Object.entries(patch.checkboxes || {})) {
+        const re = new RegExp(`(^- \\[.) ${slug} — )`, 'm')
+        out = re.test(out) ? out.replace(re, `- [${mark}] ${slug} — `) : out
+      }
+      for (const [name, value] of Object.entries(patch)) {
+        if (name === 'checkboxes') continue
+        replaceField(name, value)
+      }
+      replaceField('Revision Count', String((parsed.fields['Revision Count'] ? parseInt(parsed.fields['Revision Count'], 10) : 0) + (patch.bumpRevision === false ? 0 : 1)))
+      return out
+    }
+
+    const tool = (name, description, parameters, execute) => harness.defineTool({
+      name,
+      description,
+      parameters,
+      output: { schema: { type: 'string' }, render(_a, v) { return [{ type: 'text', text: String(v) }] } },
+      async execute(args) { return String(await execute(args || {})) },
+    })
+
+    harness.registerTool(ctx, tool('aidlc_intent_create',
+      'Initialize an AIDLC intent (stages 0.1-0.3): scaffold state, detect project type, create the intent record. Call before any other aidlc_* tool.',
+      { space: { type: 'string', required: true }, label: { type: 'string', required: true }, project: { type: 'string', required: true }, scope: { type: 'string' }, userInput: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        if (await readState(cwd)) return 'EXISTS: aidlc-state.md present — resuming. Run aidlc_report for status.'
+        const projectType = await detectProjectType(cwd)
+        const root = await fs.resolve('.', { cwd })
+        const rootPath = await fs.processPath(root)
+        await appendAudit(cwd, `WORKFLOW_STARTED intent ${args.label} — ${args.userInput || ''}`)
+        const text = defaultState({ project: args.project, projectType, scope: args.scope || 'mvp', cwd: rootPath, space: args.space, label: args.label })
+        await writeState(cwd, text)
+        return `CREATED: aidlc-state.md (projectType=${projectType}). Workflow Running at Initialization 0.1 workspace-scaffold.`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_gate_check',
+      'Phase-boundary verification: artifact existence + traceability presence. Returns pass/fail with the missing list.',
+      { phase: { type: 'string', required: true }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create first.'
+        const required = gateRequired(args.phase)
+        const rec = await recordPath(st.parsed, args.phase)
+        const missing = []
+        for (const artifact of required) {
+          const target = await fs.resolve(`${rec}/${artifact}`, { cwd })
+          const info = await fs.stat(target)
+          if (!info || info.type !== 'file') missing.push(artifact)
+        }
+        return missing.length === 0
+          ? `GATE_PASS: ${args.phase} — all ${required.length} artifacts present.`
+          : `GATE_FAIL: ${args.phase} — missing: ${missing.join(', ')}`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_next',
+      'Advance to the next stage. Strict: refuses unknown/out-of-order targets and un-verified phase boundaries.',
+      { target: { type: 'string', required: true }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create first.'
+        const idx = stageOrder(args.target)
+        if (idx < 0) return `REJECTED: unknown stage ${args.target}.`
+        for (let i = 0; i < idx; i++) {
+          const mark = st.parsed.checkboxes[STAGES[i].id]
+          if (mark !== 'x' && mark !== 'S') return `REJECTED: stage ${STAGES[i].id} is not complete ([${mark}]).`
+        }
+        const target = STAGES[idx]
+        const prev = idx > 0 ? STAGES[idx - 1] : null
+        if (prev && prev.phase !== target.phase && st.parsed.phases[phaseLabel(prev.phase)] !== 'Verified') {
+          return `REJECTED: phase ${prev.phase} not Verified — run aidlc_gate_check first.`
+        }
+        const current = st.parsed.fields['Current Stage'] || (idx > 0 ? STAGES[idx - 1].id : 'none')
+        await appendAudit(cwd, `STAGE_ADVANCE ${current} -> ${args.target}`)
+        const next = STAGES[idx + 1] ? STAGES[idx + 1].id : 'none'
+        const lifecycle = target.phase.toUpperCase()
+        const completedCount = Object.values(st.parsed.checkboxes).filter(m => m === 'x' || m === 'S').length
+        const patch = { checkboxes: { [current]: 'x' }, currentStage: args.target, nextStage: next, lifecyclePhase: lifecycle, Completed: completedCount }
+        await writeState(cwd, updateStateText(st.text, st.parsed, patch))
+        return `ADVANCED: ${current} [x] -> ${args.target} [-]. Next: ${next}.`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_stage_status',
+      'Current stage status from aidlc-state.md (working/waiting/revised/complete + phase).',
+      { stage: { type: 'string' }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create first.'
+        const slug = args.stage || st.parsed.fields['Current Stage']
+        const mark = st.parsed.checkboxes[slug]
+        const status = mark === '-' ? 'working' : mark === '?' ? 'waiting' : mark === 'R' ? 'revised' : mark === 'x' ? 'complete' : mark === 'S' ? 'skipped' : 'pending'
+        return `${slug}: ${status} ([${mark}]) — phase ${st.parsed.phases[phaseLabel(stageOf(slug))] || '?'}`
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_report',
+      'Full AIDLC state report: workflow/phase/stage status, scope, depth, autonomy mode, artifact summary.',
+      { cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        const st = await readState(cwd)
+        if (!st) return 'NO_STATE: run aidlc_intent_create first.'
+        const f = st.parsed.fields
+        const total = Object.keys(st.parsed.checkboxes).length
+        const done = Object.values(st.parsed.checkboxes).filter(m => m === 'x' || m === 'S').length
+        const phases = Object.entries(st.parsed.phases).map(([k, v]) => `${k}=${v}`).join(' ')
+        return [
+          `Workflow: ${f['Status']} | Lifecycle: ${f['Lifecycle Phase']}`,
+          `Current: ${f['Current Stage']} | Next: ${f['Next Stage']}`,
+          `Autonomy: ${f['Construction Autonomy Mode']} | Scope: ${f['Scope']} | Depth: ${f['Depth']}`,
+          `Progress: ${done}/${total} stages`,
+          `Phases: ${phases}`,
+          `Resume: last=${f['Last Completed Stage'] || 'none'} next-action=${f['Next Action'] || 'none'}`,
+        ].join('\n')
+      }))
+
+    harness.registerTool(ctx, tool('aidlc_audit',
+      'Append an audit entry (complete raw text + timestamp). Audit-first; never skips the log.',
+      { text: { type: 'string', required: true }, cwd: { type: 'string' } },
+      async (args) => {
+        const cwd = args.cwd || '.'
+        await appendAudit(cwd, args.text)
+        return 'AUDIT_APPENDED'
+      }))
+
+    harness.handle('get-state', async () => {
+      const st = await readState('.')
+      if (!st) return null
+      return { fields: st.parsed.fields, phases: st.parsed.phases, checkboxes: st.parsed.checkboxes }
+    })
+    harness.handle('get-artifacts', async () => {
+      const st = await readState('.')
+      if (!st) return null
+      const rec = await recordPath(st.parsed, '')
+      const phases = ['ideation', 'inception', 'construction']
+      const out = {}
+      for (const phase of phases) {
+        try {
+          const dir = await fs.resolve(`${rec}/${phase}`, { cwd: '.' })
+          const entries = await fs.listDir(dir)
+          out[phase] = entries.filter(e => e.type === 'file').map(e => e.name)
+        } catch (e) { out[phase] = [] }
+      }
+      return out
+    })
+    harness.handle('get-audit-tail', async () => {
+      const d = new Date()
+      const pad = n => String(n).padStart(2, '0')
+      const shard = `audit/${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.md`
+      try {
+        const target = await fs.resolve(shard, { cwd: '.' })
+        const text = await fs.readText(target)
+        return text.split('\n').filter(Boolean).slice(-20)
+      } catch (e) { return [] }
+    })
+  },
+}
