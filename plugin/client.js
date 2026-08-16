@@ -111,10 +111,10 @@ return {
     const Toggle = (props) => {
       const p = props || {}
       const wide = p.wide !== false
-      const common = { border: 'none', background: 'transparent', cursor: 'pointer', fontFamily: 'inherit', color: 'inherit', alignItems: 'center', justifyContent: 'center', display: 'inline-flex', flex: '0 1 auto', minWidth: 0 }
+      const common = { border: 'none', background: 'transparent', cursor: 'pointer', fontFamily: 'inherit', color: 'inherit', alignItems: 'center', justifyContent: 'center', display: 'inline-flex', flex: '0 1 auto', minWidth: 0, alignSelf: 'center' }
       const style = wide
-        ? Object.assign({}, common, { gap: 8, height: 40, padding: '0 10px', borderRadius: 10, fontSize: 13, width: 'auto' })
-        : Object.assign({}, common, { width: 36, height: 36, borderRadius: '50%', fontSize: 15 })
+        ? Object.assign({}, common, { gap: 8, height: 40, padding: '0 10px', borderRadius: 10, fontSize: 13, width: 'auto', marginRight: 6 })
+        : Object.assign({}, common, { width: 36, height: 36, borderRadius: '50%', fontSize: 15, margin: '0 2px' })
       return React.createElement('button', {
         onClick: () => { store.open = !store.open; emit() },
         title: 'Toggle AIDLC workflow panel',
