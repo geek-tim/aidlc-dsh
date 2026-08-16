@@ -2853,6 +2853,35 @@ function depthGuidance(depth, stage) {
         })
       }
 
+      // M8i: scope-baked entry commands (official aidlc-<scope> skills: bugfix/feature/mvp/security-patch/init/compose)
+      const SCOPE_ENTRIES = ['bugfix', 'feature', 'mvp', 'security-patch', 'poc', 'refactor', 'infra', 'workshop', 'enterprise']
+      for (const scope of SCOPE_ENTRIES) {
+        register('aidlc-' + scope, `Run the AI-DLC workflow with the ${scope} scope baked in — no scope detection (official aidlc-${scope} skill). Usage: /aidlc-${scope} [label] — creates the intent if none, else resumes.`, '[label]', async (cwd, raw) => {
+          const label = (raw || '').trim().split(/\s+/).filter(Boolean)[0] || `AIDLC ${scope}`
+          const stx = await readState(cwd)
+          if (!stx) return intentCreateText(cwd, 'dev', label, 'Project', scope, `created via /aidlc-${scope}`)
+          const goal = goalDirective(stx.parsed)
+          return `RESUME (${scope}): ${stx.parsed.fields['Intent Label'] || 'intent'} at ${goal.current_stage} [${goal.mark}] — ${goal.next_action} (${goal.suggest})`
+        })
+      }
+      register('aidlc-init', 'Initialize the AIDLC workspace: create the intent record + state (official aidlc-init skill). Usage: /aidlc-init <label> [scope].', '<label> [scope]', async (cwd, raw) => {
+        const args = (raw || '').trim().split(/\s+/).filter(Boolean)
+        return intentCreateText(cwd, 'dev', args[0] || 'AIDLC init', 'Project', args[1] || 'feature', 'created via /aidlc-init')
+      })
+      register('aidlc-compose', 'Adaptive composer entry (official aidlc-compose skill): propose the EXECUTE/SKIP grid from 5 ARS scores. Usage: /aidlc-compose <iae> <csu> <ve> <r> <ua> [projectType].', '<iae> <csu> <ve> <r> <ua> [projectType]', async (cwd, raw) => {
+        const args = (raw || '').trim().split(/\s+/).filter(Boolean)
+        const stx = await readState(cwd)
+        if (!stx) return 'NO_STATE: run /aidlc intent first.'
+        const scores = { iae: parseFloat(args[0]), csu: parseFloat(args[1]), ve: parseFloat(args[2]), r: parseFloat(args[3]), ua: parseFloat(args[4]) }
+        for (const c of ARS_COMPONENTS) {
+          if (!Number.isFinite(scores[c]) || scores[c] < 0 || scores[c] > 1) return `usage: /aidlc-compose <iae> <csu> <ve> <r> <ua> (each in [0,1])`
+        }
+        const completed = Object.entries(stx.parsed.checkboxes).filter(([, m]) => m === 'x' || m === 'S').map(([s]) => s)
+        const result = computeArs(scores, { completed, projectType: args[5] })
+        const rows = result.grid.map(g => `  ${g.number} ${g.stage}: ${g.decision}`).join('\n')
+        return `ARS ${result.composite_band} (${result.total}/100) — ${result.summary}\n${rows}\nApprove with aidlc_compose apply (decisions JSON).`
+      })
+
       register('aidlc', 'AIDLC workflow control: report, status, route, commit, next, gate, intent, park, resume, jump, doctor, version, usage, review, swarm, worktree, scope, intents, tiers, config, audit.', 'report | status [stage] | route | commit <stage> <result> [reason] | next <stage> | gate <phase> | scope <text> | intent <space> <label> [scope] | park [reason] | resume | jump <resolve|execute> <stage> [direction] | doctor | version | usage [stage] | review <request|complete> <stage> [verdict] [round] | swarm <prepare|check|finalize> ... | worktree <list|status|create|merge|discard> [name] | intents [space] | tiers [stage] | config [get|set <key> <value>] | audit [stats|by-stage <stage>|N]', async (cwd, raw) => {
         const args = raw.trim().split(/\s+/).filter(Boolean)
         const sub = (args[0] || 'report').toLowerCase()

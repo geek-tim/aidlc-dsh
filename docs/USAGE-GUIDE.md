@@ -140,6 +140,8 @@ aidlc_intent_create space=dev label=my-project scope=feature userInput="构建�
 
 每阶段还有运行器：`/aidlc-<stage-id>`（如 `/aidlc-requirements-analysis`）打印 directive + 阶段信息（number/phase/gate/mode/produces）。
 
+**Scope 入口命令**（对齐官方 `aidlc-<scope>` skills，scope 固定、免检测）：`/aidlc-bugfix [label]`、`/aidlc-feature [label]`、`/aidlc-mvp [label]`、`/aidlc-security-patch [label]`、`/aidlc-poc`、`/aidlc-refactor`、`/aidlc-infra`、`/aidlc-workshop`、`/aidlc-enterprise`——无状态时以该 scope 创建意图，有状态时输出 RESUME 摘要。另有两个专用入口：`/aidlc-init <label> [scope]`（初始化工作区，默认 feature）与 `/aidlc-compose <iae> <csu> <ve> <r> <ua> [projectType]`（ARS 作曲器，输出 EXECUTE/SKIP 网格）。各 scope 阶段数与官方矩阵一致：bugfix 7 / poc 8 / refactor 8 / security-patch 10 / infra 13 / mvp 23 / workshop 26 / feature·enterprise 33。
+
 ---
 
 ## 4. 文件布局
