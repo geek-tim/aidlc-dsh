@@ -87,6 +87,9 @@
 42. **5 层规则冲突门**：✅ M8 落地（M8f）——`ruleConflictCheck` 检测同层重复 + 跨层矛盾（否定/许可动词剥离 + 核心词归一排序后极性比对），`aidlc_route` 附带 `conflicts` 数组；`aidlc_learnings promote <layer>` 实现 practices-promote。
 43. **goal 集成**：✅ M8 落地（M8g）——`goalDirective` 输出当前阶段/标记/下一动作建议，`aidlc_report` 附加 Goal 段，供 DSH goal 回合自动 route/commit 转发。
 44. **深度指导内容**：✅ M8 落地（M8h）——`depthGuidance(depth, stage)` 按 minimal/standard/comprehensive 输出意图/产物/审查三档指导，`aidlc_route` 指令附带 `depth_guidance`。
+45. **runtime-graph 深化**：✅ A 级落地（A2）——`runtimeStageRow`/`runtimeGraphFull` 输出官方 RuntimeStage 形状（stage_slug/started_at/completed_at/agent/memory_path/memory_entries/memory_breakdown/sensor_firings/outcome/learnings_captured，outcome 三态 approved/failed/pending）；memory 日记按阶段独立文件 `<record>/<phase>/<stage>.memory.md`，`parseMemoryHeadings` 按 §13 四标题计数（跳过引用/注释/围栏）；`fireId` 8-hex 关联码。
+46. **runtime summary 三件套**：✅ A 级落地（A1）——`aidlc_summary`（`aidlc-runtime.ts summary --json` 等价：stages/by_phase/memory/sensors/learnings + duration_minutes，含 renderSummary 官方格式）、`aidlc_outcomes`（工作区根 OUTCOMES.md 交接文档，不改状态不发射审计）、`aidlc_replay`（审计叙事回放）、`aidlc_session_cost`（只读成本视图）——对应官方 outcomes-pack/replay/session-cost 三个 skill。
+47. **type-check sensor**：✅ A 级落地（A3）——第 6 个传感器：tsconfig 向上探测（`findTsconfig`）+ `tsc --noEmit --pretty false` 输出解析（`{pass, errors[{file,line,column,message}]}` 官方锁定形状）；无 tsconfig / 工具不可用降级 PASSED（official branches b/e，note=no-tsconfig-found / tool-unavailable）。
 
 ## 5. 升级路径
 
