@@ -107,6 +107,7 @@
 62. **SENSOR_PROPOSED**：✅ D 级落地（D1）——`aidlc_learnings` 可选 `sensorId` 参数绑定项目级传感器，发射 {sensor, stage}，对齐官方 learning-gate persist。
 63. **UNIT_RESUMED**：✅ D 级落地（D1）——`aidlc_swarm resume <unit>` 子动作发射 {unit, stage}，对齐官方 unit resume（暂停单元显式恢复）。
 64. **SWARM_DEGRADED**：✅ D 级落地（D1）——`aidlc_swarm prepare` 探测 workflow 驱动服务不可用（`ctx.get('workflow') === undefined`）发射 {requested:'workflow', fallback:'subagent'}，对齐官方 loud-degrade。
+65. **G23 插件机制（官方 v2.3.0 格式）**：✅ D 级落地（D2）——`parsePluginManifestJson` 解析官方 `.aidlc-plugin/plugin.json`（name/version semver/dependencies/aidlc.contributes，kebab-case + 非 core 守卫）；`parsePluginContribution` + `parseYamlish` 解析贡献文件（target/bundle/adds: produces|consumes|sensors|required_sections|scopes|requires_stage + fragments 含正文散文块）；`composePlugins` 实现官方安装时 N 路组合（slug 唯一 vs core + 跨插件、依赖闭包、bundle 名匹配、fragment anchor/order 冲突、确定性排序）；`pluginNamespaceViolations` 多租户命名空间守卫（产物 `<plugin>-` 前缀、core-* 保留）；`aidlc_plugin parse` 自动检测 JSON manifest/贡献文件/旧式 frontmatter，`compose <dir>` 扫描插件目录返回组合计划。e2e 用官方 test-pro 插件验证：COMPOSE_OK 35 阶段（2 插件阶段 + 4 贡献合并）。
 
 **事件层终态**：82 事件中 74 个有发射点（A 级 3 + B 级 33 + C 级 4 + D 级 7 + M1-M8 基线 27）；剩余 8 个为架构性不可行（SESSION_COMPACTED/SESSION_ENDED 无 DSH 会话钩子、REVIEWER_SCOPE_BLOCKED 无 per-unit reviewer 域、PLUGIN_SELECTION_CHANGED 无插件选择机制、SUMMARY_CONFIRMATION_RECORDED 无 consolidated-summary、RECOVERY_COMPLETED 无 compaction 确认、PRACTICES_OVERRIDE/SECTION_EMPTY 简化 practices 无回退路径）——仅文档化不实现。
 
