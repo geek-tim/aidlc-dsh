@@ -92,13 +92,25 @@ return {
         React.createElement('div', { style: body }, rows))
     }
 
-    slots.inject('sidebar.footer.action', () => slots.register(
-      { name: 'sidebar.footer.action', id: 'aidlc-toggle', order: 10, label: 'AIDLC' },
-      () => React.createElement('button', {
+    const Toggle = (props) => {
+      const wide = props.wide !== false
+      const common = { border: 'none', background: 'transparent', cursor: 'pointer', fontFamily: 'inherit', color: 'inherit', alignItems: 'center', justifyContent: 'center', display: 'inline-flex', flex: 'none' }
+      const style = wide
+        ? Object.assign({}, common, { gap: 8, width: '100%', height: 40, padding: '0 10px', borderRadius: 10, fontSize: 13 })
+        : Object.assign({}, common, { width: 36, height: 36, borderRadius: '50%', fontSize: 15 })
+      return React.createElement('button', {
         onClick: () => { store.open = !store.open; emit() },
         title: 'Toggle AIDLC workflow panel',
-        style: { cursor: 'pointer', fontSize: 13 },
-      }, 'AIDLC')))
+        'aria-label': 'Toggle AIDLC workflow panel',
+        style,
+      },
+        React.createElement('span', { 'aria-hidden': true }, '◈'),
+        wide ? React.createElement('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, 'AIDLC') : null)
+    }
+
+    slots.inject('sidebar.footer.action', () => slots.register(
+      { name: 'sidebar.footer.action', id: 'aidlc-toggle', order: 10, label: 'AIDLC' },
+      (props) => React.createElement(Toggle, props)))
 
     slots.inject('shell.overlay', () => slots.register(
       { name: 'shell.overlay', id: 'aidlc-panel' },
