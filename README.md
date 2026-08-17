@@ -17,19 +17,21 @@
 ## 架构一览
 
 ```
-preset/aidlc/         conductor preset（persona + skills + vendored 官方 reference）
-plugin/host.js        动态插件宿主半：37 工具 + 斜杠命令（引擎内联同源）
-plugin/client.js      动态插件客户端半：状态面板 / 进度条 UI
-scripts/aidlc-state.mjs   引擎纯函数层（323 断言单测）
-docs/DESIGN.md        架构设计文档（分层 / 状态模型 / 核心机制 / ADR）
+preset/aidlc/                          conductor preset（persona + skills + vendored 官方 reference）
+packages/aidlc-core-plugin/            @aidlc-dsh/core-plugin：host.js（37 工具，引擎内联）+ client.js（UI）
+packages/aidlc-mcp-bridge/             @aidlc-dsh/mcp-bridge：MCP 桥独立插件载荷 host.js
+scripts/aidlc-state.mjs               引擎纯函数层（323 断言单测）
+docs/DESIGN.md                        架构设计文档（分层 / 状态模型 / 核心机制 / ADR）
 ```
+
+包版本用 pnpm workspace + Changesets 管理（每个插件一个目录，见 [.changeset/README.md](.changeset/README.md)）。
 
 详见 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ## 快速开始
 
 1. **安装 preset**：复制 `preset/aidlc/` 到 `~/.dsh/.agent-presets/aidlc/`，新会话选择 **"AIDLC Conductor"** 预设。
-2. **加载插件**：按 [docs/USAGE-GUIDE.md §1.2](docs/USAGE-GUIDE.md) 用 `plugin/host.js` + `plugin/client.js` 重建动态插件（`cordis_define` + `cordis_run`）。
+2. **加载插件**：按 [docs/USAGE-GUIDE.md §1.2](docs/USAGE-GUIDE.md) 用 `packages/aidlc-core-plugin/host.js` + `client.js` 重建动态插件（`cordis_define` + `cordis_run`）。
 3. **启动工作流**：`/aidlc intent dev my-project feature` 或模型工具 `aidlc_intent_create`。
 4. **推进**：`/aidlc route` → 执行 → `/aidlc commit <stage> <result>`（详见 [操作指南 §1.4](docs/USAGE-GUIDE.md)）。
 
@@ -37,8 +39,8 @@ docs/DESIGN.md        架构设计文档（分层 / 状态模型 / 核心机制 
 
 | 文档 | 内容 |
 |---|---|
-| [plugin/README.md](plugin/README.md) | **主插件使用文档**：加载方法、37 工具、斜杠命令、UI、常见问题、重建流程 |
-| [plugin/mcp-bridge.md](plugin/mcp-bridge.md) | **MCP 桥插件文档**：aidlc/mcp.json 配置、connect/call/status/disconnect 全流程示例 |
+| [packages/aidlc-core-plugin/README.md](packages/aidlc-core-plugin/README.md) | **主插件使用文档**：加载方法、37 工具、斜杠命令、UI、常见问题、重建流程 |
+| [packages/aidlc-mcp-bridge/README.md](packages/aidlc-mcp-bridge/README.md) | **MCP 桥插件文档**：aidlc/mcp.json 配置、connect/call/status/disconnect 全流程示例 |
 | [docs/DESIGN.md](docs/DESIGN.md) | 架构分层、状态模型、核心机制、平台兼容性设计、ADR |
 | [docs/USAGE-GUIDE.md](docs/USAGE-GUIDE.md) | 安装/启动、37 工具参考、斜杠命令、文件布局、流程示例、故障排查、Windows 验证清单 |
 | [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | 与官方 v2.3.0 的对齐矩阵（67 条 + 事件层终态）与升级路径 |
@@ -51,7 +53,7 @@ docs/DESIGN.md        架构设计文档（分层 / 状态模型 / 核心机制 
 node scripts/aidlc-state.test.mjs    # 323 断言
 ```
 
-引擎为纯函数，修改后按标记内联进 `plugin/host.js`（见 [DESIGN §2](docs/DESIGN.md)）。
+引擎为纯函数，修改后按标记内联进 `packages/aidlc-core-plugin/host.js`（见 [DESIGN §2](docs/DESIGN.md)）。
 
 ## 兼容性与版本
 

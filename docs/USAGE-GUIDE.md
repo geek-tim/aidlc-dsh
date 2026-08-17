@@ -17,10 +17,10 @@
 
 动态插件随 DSH 进程存活，**进程重启即丢失**——重启后按磁盘源码重建：
 
-1. 读 `plugin/host.js`（引擎已内联，含 37 个工具）与 `plugin/client.js`（UI 半）。
+1. 读 `packages/aidlc-core-plugin/host.js`（引擎已内联，含 37 个工具）与 `packages/aidlc-core-plugin/client.js`（UI 半）。
 2. `cordis_define`（kind=new，idPrefix 如 `aidl`；参数放顶层 `plugin`/`name`/`purpose`/`code`，code.host = host.js 全文，code.client = client.js 全文）。
 3. `cordis_run` 激活（Client 半可能需 UI 批准）。
-4. D4 MCP 桥（如需）：`plugin/host.js` 已含 `aidlc_mcp`，主插件重建后**无需**独立插件；若当前运行的是旧主插件，可单独重建独立 MCP 插件（见 `docs/DESIGN.md` DR2）。
+4. D4 MCP 桥（如需）：`packages/aidlc-core-plugin/host.js` 已含 `aidlc_mcp`，主插件重建后**无需**独立插件；若当前运行的是旧主插件，可单独重建独立 MCP 插件（`packages/aidlc-mcp-bridge/host.js`，见 `docs/DESIGN.md` DR2）。
 
 ### 1.3 启动一个新工作流
 
@@ -297,7 +297,7 @@ aidlc_intent_create space=dev label=my-project scope=feature userInput="构建�
 - 回滚：`cordis_run mode=run` 指定旧 packageId。
 - 注意：**最终 package 必须同时带 host + client 两半**，否则 UI 消失。
 - 工具重名冲突：若报 "tool ... is already registered"，先 `cordis_stop` 旧插件再 run 新版本（见 §1.2 重建流程）。
-- DSH 重启：动态插件全部丢失，按 §1.2 从 `plugin/host.js`/`plugin/client.js` 重建。
+- DSH 重启：动态插件全部丢失，按 §1.2 从 `packages/aidlc-core-plugin/host.js`/`client.js` 重建。
 
 ### 6.5 官方互操作
 
@@ -346,8 +346,8 @@ node scripts/aidlc-state.test.mjs     # 323 断言全绿
 引擎为纯函数（`scripts/aidlc-state.mjs`），修改后重新内联进插件：
 
 ```
-node -e "...strip exports, splice between // ==== stateEngine begin/end ==== markers into plugin/host.js..."
-node -e "new Function(require('fs').readFileSync('plugin/host.js','utf8'))"   # 语法门禁
+node -e "...strip exports, splice between // ==== stateEngine begin/end ==== markers into packages/aidlc-core-plugin/host.js..."
+node -e "new Function(require('fs').readFileSync('packages/aidlc-core-plugin/host.js','utf8'))"   # 语法门禁
 ```
 
 然后按 `docs/superpowers/plans/` 各里程碑的验证清单在独立沙箱（aidlc-e2e-*）跑全链路。设计细节见 `docs/DESIGN.md`；对齐矩阵见 `docs/COMPATIBILITY.md`。

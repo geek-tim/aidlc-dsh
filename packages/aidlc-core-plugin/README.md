@@ -1,6 +1,6 @@
 # AIDLC v2 × DSH — 主插件文档
 
-> 文件：`plugin/host.js`（宿主半）+ `plugin/client.js`（UI 半）
+> 文件：本目录 `host.js`（宿主半）+ `client.js`（UI 半）
 > 形态：DSH 动态 Cordis 插件（会话内 `cordis_define` 定义，进程重启后需重建）
 
 ---
@@ -24,13 +24,13 @@
    plugin: { kind: "new", idPrefix: "aidl" }      # 或 kind: "existing" 追加版本
    name:  "AIDLC v2 — workflow engine plugin"
    purpose: "AWS AI-DLC v2 adaptive workflow (5 phases/33 stages/9 scopes) — 37 aidlc_* tools + slash commands + status panel UI"
-   code.host:   = plugin/host.js 全文
-   code.client: = plugin/client.js 全文
+   code.host:   = 本目录 host.js 全文
+   code.client: = 本目录 client.js 全文
 
 2. cordis_run { pluginId, packageId, mode: "run" }   # Client 半可能需 UI 批准
 ```
 
-> 磁盘源码 `plugin/host.js` / `plugin/client.js` 是唯一真相；引擎已内联（修改引擎后需重新内联，见 §6）。
+> 磁盘源码本目录 `host.js` / `client.js` 是唯一真相；引擎已内联（修改引擎后需重新内联，见 §6）。
 
 ## 3. 怎么用（30 秒上手）
 
@@ -63,7 +63,7 @@
 | 现象 | 原因与解决 |
 |---|---|
 | `tool "aidlc_xxx" is already registered` | 旧版本插件未停。先 `cordis_stop <旧pluginId>` 再 run 新版本 |
-| 定义报 `SyntaxError: Unexpected token ')'` | 转录载荷时括号错位。以磁盘 `plugin/host.js` 为准逐字复制；或 `node --check` 先验证 |
+| 定义报 `SyntaxError: Unexpected token ')'` | 转录载荷时括号错位。以磁盘 `host.js` 为准逐字复制；或 `node --check` 先验证 |
 | UI 消失（进度条/面板不见） | 定义时漏了 `code.client`——**host + client 两半必须同时给** |
 | 阶段"卡住"不推进 | 多为门禁等待：`/aidlc route` 看 directive，`/aidlc doctor` 查一致性 |
 | 想结束一个意图 | `jump execute feedback-optimization forward` → `commit feedback-optimization completed` → `route` → `intents complete <dirName>` |
@@ -75,7 +75,7 @@
 node scripts/aidlc-state.test.mjs          # 323 断言
 # 修改 scripts/aidlc-state.mjs（引擎）后重新内联进 host.js：
 #   strip exports → 替换 // ==== stateEngine begin/end ==== 之间内容
-node -e "new Function(require('fs').readFileSync('plugin/host.js','utf8'))"   # 语法门禁
+node -e "new Function(require('fs').readFileSync(host.js,utf8))"   # 语法门禁
 ```
 
 架构与设计：`docs/DESIGN.md`；对齐矩阵：`docs/COMPATIBILITY.md`。
@@ -84,7 +84,7 @@ node -e "new Function(require('fs').readFileSync('plugin/host.js','utf8'))"   # 
 
 ## 附：MCP 桥（D4，已内联进本插件）
 
-本插件包含 `aidlc_mcp` 工具（零依赖 stdio MCP 客户端）：configure → connect → call → status → disconnect，远端工具以 `aidlc_mcp_<server>_<tool>` 注册进本会话。配置与示例见 [mcp-bridge.md](mcp-bridge.md)；也提供独立插件形态（`mcpa-*`，见 DR2）。
+本插件包含 `aidlc_mcp` 工具（零依赖 stdio MCP 客户端）：configure → connect → call → status → disconnect，远端工具以 `aidlc_mcp_<server>_<tool>` 注册进本会话。配置与示例见 [../aidlc-mcp-bridge/README.md](../aidlc-mcp-bridge/README.md)；也提供独立插件形态（`mcpa-*`，见 DR2）。
 
 ## 附：probe-host.js
 

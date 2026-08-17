@@ -1,6 +1,6 @@
 # MCP 桥插件（D4）— 使用文档
 
-> 形态一（推荐）：已内联进主插件 `plugin/host.js`（`aidlc_mcp` 工具，随主插件加载）。
+> 形态一（推荐）：已内联进主插件 `packages/aidlc-core-plugin/host.js`（`aidlc_mcp` 工具，随主插件加载）。
 > 形态二（独立）：独立动态插件（如 `mcpa-4`），当主插件是旧版本（无 D4）时使用。
 > 用途：在 AIDLC 会话里直接接入 MCP 服务器（stdio），把远端工具变成可调用的 `aidlc_mcp_<server>_<tool>`。
 

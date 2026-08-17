@@ -15,5 +15,8 @@ tank-shooter-game
 aidlc-e2e-c
 
 # runtime workspace data (not part of the plugin)
-aidlc/
-audit/
+/aidlc/
+/audit/
+aidlc-e2e-demo
+node_modules/
+.pnpm-store/

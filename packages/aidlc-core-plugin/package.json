@@ -1,0 +1,19 @@
+{
+  "name": "@aidlc-dsh/core-plugin",
+  "version": "1.1.0",
+  "description": "AWS AI-DLC v2 adaptive workflow engine plugin for DeepSeek Harness — dynamic Cordis plugin source (37 aidlc_* tools + slash commands + status panel UI)",
+  "license": "MIT-0",
+  "private": false,
+  "files": [
+    "host.js",
+    "client.js",
+    "probe-host.js"
+  ],
+  "keywords": [
+    "aidlc",
+    "ai-dlc",
+    "deepseek-harness",
+    "cordis",
+    "workflow"
+  ]
+}

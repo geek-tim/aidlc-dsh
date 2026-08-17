@@ -13,8 +13,8 @@
 |---|---|---|
 | 状态引擎（纯函数） | `scripts/aidlc-state.mjs`（1096 行） | 65 个导出：阶段图/状态机/审计/scope/产物/传感器/生命周期/注册表 |
 | 引擎测试 | `scripts/aidlc-state.test.mjs`（297 行） | **151 断言全绿**（`node scripts/aidlc-state.test.mjs`） |
-| 插件 Host 半 | `plugin/host.js`（2000 行） | 27 个模型工具 + 33 个 `/aidlc-<stage>` 运行器 + `/aidlc` 命令 + 3 个 RPC |
-| 插件 Client 半 | `plugin/client.js`（140 行） | 侧栏开关 + 可拖拽面板 + 输入框进度条 |
+| 插件 Host 半 | `packages/aidlc-core-plugin/host.js`（2000 行） | 27 个模型工具 + 33 个 `/aidlc-<stage>` 运行器 + `/aidlc` 命令 + 3 个 RPC |
+| 插件 Client 半 | `packages/aidlc-core-plugin/client.js`（140 行） | 侧栏开关 + 可拖拽面板 + 输入框进度条 |
 | 运行态插件 | `aidc-2`（pkg-31 当前，run-33 激活） | 双半一体，UI 与工具同包 |
 | 能力差距分析 | `docs/GAP-ANALYSIS.md` | 16 能力域、28 差距、P0-P3 路线图 |
 | 兼容性矩阵 | `docs/COMPATIBILITY.md` | 21 条偏差逐项 ✅/⚠️ 状态 |
