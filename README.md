@@ -37,6 +37,8 @@ docs/DESIGN.md        架构设计文档（分层 / 状态模型 / 核心机制 
 
 | 文档 | 内容 |
 |---|---|
+| [plugin/README.md](plugin/README.md) | **主插件使用文档**：加载方法、37 工具、斜杠命令、UI、常见问题、重建流程 |
+| [plugin/mcp-bridge.md](plugin/mcp-bridge.md) | **MCP 桥插件文档**：aidlc/mcp.json 配置、connect/call/status/disconnect 全流程示例 |
 | [docs/DESIGN.md](docs/DESIGN.md) | 架构分层、状态模型、核心机制、平台兼容性设计、ADR |
 | [docs/USAGE-GUIDE.md](docs/USAGE-GUIDE.md) | 安装/启动、37 工具参考、斜杠命令、文件布局、流程示例、故障排查、Windows 验证清单 |
 | [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | 与官方 v2.3.0 的对齐矩阵（67 条 + 事件层终态）与升级路径 |
