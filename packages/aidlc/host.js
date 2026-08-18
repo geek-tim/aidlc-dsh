@@ -1,5 +1,7 @@
-return {
-  apply(ctx) {
+import { defineTool } from "@deepseek-ai/dsh-tools";
+const name = "aidlc";
+const inject = ["tools", "fs", "shell", "subprocess", "agents", "commands"];
+function apply(ctx) {
     const fs = ctx.get('fs')
     if (fs === undefined) return
 
@@ -2667,7 +2669,7 @@ function composePlugins(plugins, opts = {}) {
 
     // ── model tools ────────────────────────────────────────────────────────────
 
-    const tool = (name, description, parameters, execute) => harness.defineTool({
+    const tool = (name, description, parameters, execute) => defineTool({
       name,
       description,
       parameters,
@@ -2684,32 +2686,32 @@ function composePlugins(plugins, opts = {}) {
       },
     })
 
-    harness.registerTool(ctx, tool('aidlc_intent_create',
+    ctx.tools.register(tool('aidlc_intent_create',
       'Initialize an AIDLC intent (stages 0.1-0.3): scaffold state, detect project type, create the intent record. Call before any other aidlc_* tool.',
       { space: { type: 'string', required: true }, label: { type: 'string', required: true }, project: { type: 'string' }, scope: { type: 'string' }, userInput: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => intentCreateText(args.cwd || '.', args.space, args.label, args.project, args.scope, args.userInput)))
 
-    harness.registerTool(ctx, tool('aidlc_gate_check',
+    ctx.tools.register(tool('aidlc_gate_check',
       'Phase-boundary verification: artifact existence + traceability presence. On pass, marks the phase Verified (audit-first).',
       { phase: { type: 'string', required: true }, cwd: { type: 'string' } },
       async (args) => gateCheckText(args.cwd || '.', args.phase)))
 
-    harness.registerTool(ctx, tool('aidlc_next',
+    ctx.tools.register(tool('aidlc_next',
       'Advance to the next stage. Strict: refuses unknown/out-of-order targets and un-verified phase boundaries.',
       { target: { type: 'string', required: true }, cwd: { type: 'string' } },
       async (args) => nextText(args.cwd || '.', args.target)))
 
-    harness.registerTool(ctx, tool('aidlc_stage_status',
+    ctx.tools.register(tool('aidlc_stage_status',
       'Current stage status from aidlc-state.md (working/waiting/revised/complete + phase).',
       { stage: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => stageStatusText(args.cwd || '.', args.stage)))
 
-    harness.registerTool(ctx, tool('aidlc_report',
+    ctx.tools.register(tool('aidlc_report',
       'Full AIDLC state report: workflow/phase/stage status, scope, depth, autonomy mode, artifact summary.',
       { cwd: { type: 'string' } },
       async (args) => reportText(args.cwd || '.')))
 
-    harness.registerTool(ctx, tool('aidlc_route',
+    ctx.tools.register(tool('aidlc_route',
       'Engine routing (read-only): emit exactly one typed directive (run-stage/ask/print/complete/parked) with the stage rules bundle attached (deliver-stage-rules). The conductor acts on the directive, then commits with aidlc_commit.',
       { cwd: { type: 'string' } },
       async (args) => {
@@ -2752,7 +2754,7 @@ function composePlugins(plugins, opts = {}) {
         return JSON.stringify(directive)
       }))
 
-    harness.registerTool(ctx, tool('aidlc_commit',
+    ctx.tools.register(tool('aidlc_commit',
       'Commit one stage outcome (report side): awaiting-approval | completed | rejected | revised | skipped. Audit-first: emits the official taxonomy events, then updates aidlc-state.md atomically. Gated stages require a HUMAN_TURN since the gate opened; reviewed stages (REVIEW_REQUESTED present) require a fresh REVIEW_COMPLETED after the latest STAGE_STARTED.',
       { stage: { type: 'string', required: true }, result: { type: 'string', required: true }, reason: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
@@ -2833,7 +2835,7 @@ function composePlugins(plugins, opts = {}) {
         return `COMMITTED: ${args.stage} [${mark}] via ${args.result}; events: ${out.events.map(e => e.event).join(', ')}`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_artifact',
+    ctx.tools.register(tool('aidlc_artifact',
       'Write a stage artifact (registry-validated) and emit ARTIFACT_CREATED/UPDATED. Path follows <record>/<phase>/<artifact>.',
       { action: { type: 'string', required: true }, stage: { type: 'string', required: true }, artifact: { type: 'string', required: true }, text: { type: 'string', required: true }, cwd: { type: 'string' } },
       async (args) => {
@@ -2864,7 +2866,7 @@ function composePlugins(plugins, opts = {}) {
         return `${event}: ${file}${sensor ? ` (auto-sensor: ${sensor})` : ''}`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_sensor',
+    ctx.tools.register(tool('aidlc_sensor',
       'Run a deterministic sensor on a produced artifact. Sensors: required-sections (>=2 H2; unit-of-work-dependency needs acyclic units yaml), traceability (coverage/upstream/status), linter (headings/kebab-case/trailing), upstream-coverage (upstream OK ratio), claims (declared produces vs claims).',
       { artifact: { type: 'string', required: true }, path: { type: 'string', required: true }, claims: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
@@ -2953,7 +2955,7 @@ function composePlugins(plugins, opts = {}) {
         return r.pass ? `SENSOR_PASSED: ${args.artifact} (h2=${r.h2_count}, edge=${r.edge_block})` : `SENSOR_FAILED: ${args.artifact} (h2=${r.h2_count}, edge=${r.edge_block})`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_learnings',
+    ctx.tools.register(tool('aidlc_learnings',
       '§13 learnings ritual (simplified): append a confirmed learning to <space>/memory/project.md and emit RULE_LEARNED. promote <layer> (org|team|project|phase|stage) writes it to that layer file instead (practices-promote). sensorId binds a project-tier sensor manifest to the originating stage (SENSOR_PROPOSED).',
       { text: { type: 'string', required: true }, layer: { type: 'string' }, sensorId: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
@@ -2982,7 +2984,7 @@ function composePlugins(plugins, opts = {}) {
         return `RULE_LEARNED (${layer}): ${file}`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_bolt',
+    ctx.tools.register(tool('aidlc_bolt',
       'Bolt model control: start/complete/fail a Bolt, set Construction Autonomy Mode (unset|autonomous|gated), stage-selection <bolt-no>, halt-and-ask (halt [retry|skip|abort] -> Merge-Held + BOLT_FAILED), release-merge (clear Merge-Held + BOLT_COMPLETED), or status (walking-skeleton / Merge-Held / autonomy).',
       { action: { type: 'string', required: true }, bolt: { type: 'string' }, mode: { type: 'string' }, boltPlan: { type: 'string' }, walkingSkeleton: { type: 'boolean' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3051,7 +3053,7 @@ function composePlugins(plugins, opts = {}) {
         return `${ev}: ${bolt}`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_human_turn',
+    ctx.tools.register(tool('aidlc_human_turn',
       'Record a real human decision/input in the audit (HUMAN_TURN). Required before approving or rejecting a gated stage (anti-autopilot).',
       { text: { type: 'string', required: true }, cwd: { type: 'string' } },
       async (args) => {
@@ -3059,7 +3061,7 @@ function composePlugins(plugins, opts = {}) {
         return 'HUMAN_TURN recorded'
       }))
 
-    harness.registerTool(ctx, tool('aidlc_scope_detect',
+    ctx.tools.register(tool('aidlc_scope_detect',
       'Detect the AIDLC scope from freeform intent text (official keyword patterns) and report the stage counts.',
       { text: { type: 'string', required: true }, cwd: { type: 'string' } },
       async (args) => {
@@ -3069,7 +3071,7 @@ function composePlugins(plugins, opts = {}) {
         return `${scope}: ${ids.length} stages execute — ${ids.join(', ')}`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_questions',
+    ctx.tools.register(tool('aidlc_questions',
       'Stage question flow: collect (write <record>/<phase>/<stage>-questions.md), answer (append), approve (emit QUESTION_ANSWERED + DECISION_RECORDED).',
       { action: { type: 'string', required: true }, stage: { type: 'string', required: true }, text: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3101,7 +3103,7 @@ function composePlugins(plugins, opts = {}) {
         return `unknown action ${args.action} (collect|answer|approve)`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_audit',
+    ctx.tools.register(tool('aidlc_audit',
       'Append a JSON audit event (official taxonomy, e.g. STAGE_SKIPPED, DECISION_RECORDED, HUMAN_TURN) or query: list (recent events), stats (by event/stage counts), by-stage <stage>. Audit-first; never skips the log.',
       { event: { type: 'string', required: true }, text: { type: 'string' }, stage: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3145,7 +3147,7 @@ function composePlugins(plugins, opts = {}) {
 
     // ── M3 tools: park/resume, jump, doctor/version, usage, swarm, review, worktree ──
 
-    harness.registerTool(ctx, tool('aidlc_park',
+    ctx.tools.register(tool('aidlc_park',
       'Park the running workflow: insert runtime-only Parked + Parked At Stage fields (no stage advance) and emit WORKFLOW_PARKED. Resume with aidlc_resume.',
       { reason: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3158,7 +3160,7 @@ function composePlugins(plugins, opts = {}) {
         return `PARKED at ${st.parsed.fields['Current Stage']} (${args.reason || 'no reason'})`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_resume',
+    ctx.tools.register(tool('aidlc_resume',
       'Unpark a parked workflow: remove Parked / Parked At Stage fields and emit WORKFLOW_UNPARKED. When not parked, prints the G25 resume summary (active intent + current stage + suggested route action).',
       { cwd: { type: 'string' } },
       async (args) => {
@@ -3181,7 +3183,7 @@ function composePlugins(plugins, opts = {}) {
         return `RESUME: ${st.parsed.fields['Intent Label'] || 'intent'} at ${goal.current_stage} [${goal.mark}] — ${goal.next_action} (${goal.suggest})\nActive: ${summary.length} running intent(s)`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_jump',
+    ctx.tools.register(tool('aidlc_jump',
       'Jump the workflow: resolve (read-only: direction forward/backward/redo + affected stages) or execute (write: skip/reset checkboxes, STAGE_JUMPED + phase events).',
       { action: { type: 'string', required: true }, target: { type: 'string', required: true }, direction: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3211,7 +3213,7 @@ function composePlugins(plugins, opts = {}) {
         return `unknown action ${args.action} (resolve|execute)`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_doctor',
+    ctx.tools.register(tool('aidlc_doctor',
       'State consistency diagnosis: state version guard, checkbox legality, current-stage sanity, scope validity, gate-artifact completeness vs Verified phases, persisted stage-graph drift. Read-only.',
       { cwd: { type: 'string' } },
       async (args) => {
@@ -3244,12 +3246,12 @@ function composePlugins(plugins, opts = {}) {
           : `DOCTOR_ISSUES (${issues.length}):\n- ${issues.join('\n- ')}`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_version',
+    ctx.tools.register(tool('aidlc_version',
       'Report the engine version contract: state schema version, stage count, event taxonomy size, tool surface.',
       { cwd: { type: 'string' } },
       async () => `AIDLC DSH integration — state schema v${STATE_VERSION}, ${STAGES.length} stages / 5 phases, ${EVENTS.length} audit events, 35 tools. Engine inlined from scripts/aidlc-state.mjs.`))
 
-    harness.registerTool(ctx, tool('aidlc_usage',
+    ctx.tools.register(tool('aidlc_usage',
       'Fold a session usage entry into the official usage ledger (aidlc/.aidlc-sessions/usage-ledger.json, schemaVersion 1: totals + byStage + byModel). No audit event — the ledger is the record.',
       { stage: { type: 'string' }, tokensIn: { type: 'number' }, tokensOut: { type: 'number' }, model: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3279,7 +3281,7 @@ function composePlugins(plugins, opts = {}) {
         return `USAGE_FOLDED: ${file} (in=${out.totals.in} out=${out.totals.out})`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_swarm',
+    ctx.tools.register(tool('aidlc_swarm',
       'Swarm convergence referee (deterministic): prepare (plan batches + SWARM_STARTED + SWARM_DEGRADED when the workflow driver is unavailable), check (single-unit verdict), resume (explicit UNIT_RESUMED for a paused unit), finalize (re-verify claimed units + merge + SWARM_* trail).',
       { action: { type: 'string', required: true }, units: { type: 'string' }, batch: { type: 'number' }, claimed: { type: 'string' }, results: { type: 'string' }, requireReview: { type: 'boolean' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3344,7 +3346,7 @@ function composePlugins(plugins, opts = {}) {
         return `unknown action ${args.action} (prepare|check|resume|finalize)`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_review',
+    ctx.tools.register(tool('aidlc_review',
       'Reviewer mechanism: request (REVIEW_REQUESTED) or complete (REVIEW_COMPLETED, verdict approved|changes, 2-round cap → REVIEW_FREEZE_BLOCKED) with receipt written to <record>/<phase>/<stage>-review.md. Freshness of the receipt is enforced at stage completion (aidlc_commit), not here.',
       { action: { type: 'string', required: true }, stage: { type: 'string', required: true }, verdict: { type: 'string' }, notes: { type: 'string' }, round: { type: 'number' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3371,7 +3373,7 @@ function composePlugins(plugins, opts = {}) {
         return `REVIEW_${args.action.toUpperCase()}: ${file} ${args.action === 'complete' ? `(${args.verdict} round ${args.round})` : ''}`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_worktree',
+    ctx.tools.register(tool('aidlc_worktree',
       'Worktree primitive: list/status execute read-only git via shell; create/merge/discard return the exact git command for the sandbox (audit WORKTREE_* on success); verify <event> [name] checks the audit for a recent WORKTREE_* event (official post-dispatch backstop).',
       { action: { type: 'string', required: true }, name: { type: 'string' }, repo: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3412,7 +3414,7 @@ function composePlugins(plugins, opts = {}) {
 
     // ── M4 tools: intents registry, graph compile, tiers, traceability, freshness ──
 
-    harness.registerTool(ctx, tool('aidlc_intents',
+    ctx.tools.register(tool('aidlc_intents',
       'Intent registry (official aidlc/spaces/<space>/intents.json): list | json | check | status <dirName> | complete <dirName> — UUIDv7 rows {uuid, slug, dirName, scope, repos, status}.',
       { action: { type: 'string' }, space: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3446,7 +3448,7 @@ function composePlugins(plugins, opts = {}) {
         return `Intents in space "${space}":\n${lines.join('\n') || '(none)'}${active ? `\nActive: ${active}` : ''}`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_graph',
+    ctx.tools.register(tool('aidlc_graph',
       'Stage frontmatter compiler: compile (parse vendored stage mds -> full graph, persist aidlc/tools/data/stage-graph.json), validate (drift vs static STAGES/ARTIFACT_REGISTRY), or validate-grid (scope grid drift).',
       { action: { type: 'string', required: true }, stageDir: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3489,7 +3491,7 @@ function composePlugins(plugins, opts = {}) {
         return `unknown action ${args.action} (compile|validate|validate-grid)`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_tiers',
+    ctx.tools.register(tool('aidlc_tiers',
       'Persona tier map (official frontmatter): judgment/balanced/templated -> personas with model hints (M8e); optionally the lead persona for a stage.',
       { stage: { type: 'string' } },
       async (args) => {
@@ -3505,7 +3507,7 @@ function composePlugins(plugins, opts = {}) {
         return Object.entries(byTier).map(([tier, ids]) => `${tier} (${tierModelHint(tier)}): ${ids.join(', ')}`).join('\n')
       }))
 
-    harness.registerTool(ctx, tool('aidlc_config',
+    ctx.tools.register(tool('aidlc_config',
       'Workflow config: get (depth/test-strategy/review) or set <key> <value> (depth minimal|standard|comprehensive, test-strategy minimal|standard|comprehensive, review true|false).',
       { action: { type: 'string', required: true }, key: { type: 'string' }, value: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3531,7 +3533,7 @@ function composePlugins(plugins, opts = {}) {
 
     // ── M7a: compose — ARS proposal + recompose application ──────────────────────
 
-    harness.registerTool(ctx, tool('aidlc_compose',
+    ctx.tools.register(tool('aidlc_compose',
       'Adaptive composer (ARS): propose (5 component scores iae/csu/ve/r/ua in [0,1] -> weighted composite + band + per-stage EXECUTE/SKIP grid + RECOMPOSED event) or apply (flip pending-stage suffixes per the approved decisions).',
       { action: { type: 'string', required: true }, iae: { type: 'number' }, csu: { type: 'number' }, ve: { type: 'number' }, r: { type: 'number' }, ua: { type: 'number' }, decisions: { type: 'string' }, projectType: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3565,7 +3567,7 @@ function composePlugins(plugins, opts = {}) {
 
     // ── M7c: mob parallel execution — contribution files ────────────────────────
 
-    harness.registerTool(ctx, tool('aidlc_mob',
+    ctx.tools.register(tool('aidlc_mob',
       'Mob execution (stage 2.4): prepare writes <record>/<phase>/<stage>-mob/<role>.md skeletons for lead/design/developer; merge reads the three contribution files and writes the merged body into the stage artifact.',
       { action: { type: 'string', required: true }, stage: { type: 'string', required: true }, artifact: { type: 'string' }, text: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3619,7 +3621,7 @@ function composePlugins(plugins, opts = {}) {
 
     // ── M8a: G23 plugin manifest adapter ────────────────────────────────────────
 
-    harness.registerTool(ctx, tool('aidlc_plugin',
+    ctx.tools.register(tool('aidlc_plugin',
       'G23 plugin format adapter (official v2.3.0): parse <path> auto-detects .aidlc-plugin/plugin.json (JSON manifest), a legacy frontmatter manifest, or a contributions/<phase>/<slug>.md file; snippet <path> emits the DSH preset mapping snippet; compose <dir> scans plugins/<name>/ (manifest + stages + sensors + contributions), applies multi-tenant guards (slug uniqueness vs core, namespacing, dependency closure, fragment collisions) and returns the install-time compose plan.',
       { action: { type: 'string', required: true }, path: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3729,7 +3731,7 @@ function composePlugins(plugins, opts = {}) {
 
     // ── M8c: codekb — brownfield knowledge base ────────────────────────────────
 
-    harness.registerTool(ctx, tool('aidlc_codekb',
+    ctx.tools.register(tool('aidlc_codekb',
       'codekb (brownfield KB): link <repo> <dir> links a workspace directory as the repo source (writes <space>/codekb/<repo>/link.json); index <repo> [files] scans the linked source dir recursively (skip .git/node_modules/dist, depth 3) or appends explicit files; query <repo> <term> greps the index and prints real source paths; unlink <repo> drops the link (keeps index); repos lists all linked repos for the RE-stage access decision.',
       { action: { type: 'string', required: true }, repo: { type: 'string', required: true }, files: { type: 'string' }, term: { type: 'string' }, depth: { type: 'number' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3852,7 +3854,7 @@ function composePlugins(plugins, opts = {}) {
 
     // ── D4: MCP bridge — stdio MCP servers via ctx.subprocess ────────────────
 
-    harness.registerTool(ctx, tool('aidlc_mcp',
+    ctx.tools.register(tool('aidlc_mcp',
       'MCP bridge (zero-dependency stdio client): configure (read aidlc/mcp.json server manifest), connect (spawn each stdio server via ctx.subprocess, JSON-RPC initialize handshake, tools/list, register every tool into THIS AIDLC session scope as aidlc_mcp_<server>_<tool>), call <server> <tool> [args-json], status, disconnect (terminate processes + unregister tools). Scope: tools are session-local — other sessions never see them.',
       { action: { type: 'string', required: true }, server: { type: 'string' }, tool: { type: 'string' }, args: { type: 'string' }, cwd: { type: 'string' } },
       async (args) => {
@@ -3922,7 +3924,7 @@ function composePlugins(plugins, opts = {}) {
               for (const t of toolList) {
                 const tname = `aidlc_mcp_${sv.name}_${t.name}`
                 try {
-                  const disp = ctx.tools.register(harness.defineTool({
+                  const disp = ctx.tools.register(defineTool({
                     name: tname,
                     description: t.description || `MCP tool ${sv.name}/${t.name}`,
                     parameters: mcpToolParams(t.inputSchema),
@@ -4014,7 +4016,7 @@ function composePlugins(plugins, opts = {}) {
       return runtimeGraphFull(st.parsed, { memoryEntries, memoryBreakdown, sensorFirings, completedAt })
     }
 
-    harness.registerTool(ctx, tool('aidlc_summary',
+    ctx.tools.register(tool('aidlc_summary',
       'Deterministic aggregate view (official aidlc-runtime.ts summary --json): stages/by_phase/memory/sensors/learnings + duration over the deep runtime graph. Read-only.',
       { json: { type: 'boolean' }, cwd: { type: 'string' } },
       async (args) => {
@@ -4027,7 +4029,7 @@ function composePlugins(plugins, opts = {}) {
         return args.json ? JSON.stringify(sum, null, 2) : renderSummary(sum)
       }))
 
-    harness.registerTool(ctx, tool('aidlc_outcomes',
+    ctx.tools.register(tool('aidlc_outcomes',
       'Generate the handover document (official aidlc-outcomes-pack skill): writes OUTCOMES.md at the workspace root from the runtime summary + stage tallies. Never mutates workflow state or emits audit events.',
       { cwd: { type: 'string' } },
       async (args) => {
@@ -4043,7 +4045,7 @@ function composePlugins(plugins, opts = {}) {
         return `OUTCOMES_WRITTEN: ${await fs.processPath(target)}`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_replay',
+    ctx.tools.register(tool('aidlc_replay',
       'Print a structured session narrative (official aidlc-replay skill): stage/phase tallies from the runtime summary + key decisions from the audit trail. Renders to the terminal — writes no file, never mutates state, never emits audit.',
       { cwd: { type: 'string' } },
       async (args) => {
@@ -4058,7 +4060,7 @@ function composePlugins(plugins, opts = {}) {
         return `Session Replay — ${sum.workflow_id} (${sum.scope}, ${sum.duration_minutes === null ? 'in progress' : sum.duration_minutes + ' min'})\n\nCompleted stages (${completed.length}): ${completed.join(', ') || '(none)'}\n\nStage tallies: ${sum.stages.approved} approved / ${sum.stages.failed} failed / ${sum.stages.pending} pending (${sum.stages.total} total)\n\nKey decisions & gates:\n${decisions.slice(0, 30).join('\n') || '(none yet)'}`
       }))
 
-    harness.registerTool(ctx, tool('aidlc_session_cost',
+    ctx.tools.register(tool('aidlc_session_cost',
       'Read-only session cost view (official aidlc-session-cost skill): duration, stage outcomes, memory entries, sensor firings, learnings — all from the runtime summary. Never mutates state, never emits audit, never writes files.',
       { cwd: { type: 'string' } },
       async (args) => {
@@ -4333,83 +4335,6 @@ function composePlugins(plugins, opts = {}) {
       })
     }
 
-    // ── Package-private RPC (client panel) ────────────────────────────────────
-
-    harness.handle('get-state', async (args) => {
-      const cwd = (args && args.cwd) || '.'
-      const st = await readState(cwd)
-      if (!st) return null
-      const out = { fields: st.parsed.fields, phases: st.parsed.phases, checkboxes: st.parsed.checkboxes }
-      // M7e: gate badge — next gated stage in scope and its missing gate artifacts
-      try {
-        const scope = st.parsed.fields['Scope'] || 'mvp'
-        const execIds = stagesForScope(scope)
-        const cur = st.parsed.fields['Current Stage'] || ''
-        let nextGate = null
-        for (const s of STAGES) {
-          if (!execIds.includes(s.id)) continue
-          const mark = st.parsed.checkboxes[s.id]
-          if (!mark || mark === ' ') {
-            if (hasGate(s.id)) { nextGate = s.id; break }
-          }
-        }
-        if (nextGate) {
-          const rec = await recordPath(st.parsed, stageOf(nextGate))
-          const missing = gateRequired(stageOf(nextGate)).filter(async a => {
-            const t = await fs.resolve(`${rec}/${a}`, { cwd })
-            const i = await fs.stat(t)
-            return !i
-          })
-          out.gate = { stage: nextGate, phase: stageOf(nextGate), missing: await Promise.all(missing) }
-        }
-      } catch (e) { /* gate badge best-effort */ }
-      // M7e: usage segment — ledger totals
-      try {
-        const ledgerTarget = await fs.resolve(usageLedgerPath(), { cwd })
-        const ledgerInfo = await fs.stat(ledgerTarget)
-        if (ledgerInfo) {
-          const ledger = JSON.parse(await fs.readText(ledgerTarget))
-          out.usage = { in: ledger.totals.in, out: ledger.totals.out }
-        }
-      } catch (e) { /* usage best-effort */ }
-      return out
-    })
-    harness.handle('get-artifacts', async (args) => {
-      const cwd = (args && args.cwd) || '.'
-      const st = await readState(cwd)
-      if (!st) return null
-      const rec = await recordPath(st.parsed, '')
-      const phases = ['ideation', 'inception', 'construction']
-      const out = {}
-      for (const phase of phases) {
-        try {
-          const dir = await fs.resolve(`${rec}/${phase}`, { cwd })
-          const entries = await fs.listDir(dir)
-          out[phase] = entries.filter(e => e.type === 'file').map(e => e.name)
-        } catch (e) { out[phase] = [] }
-      }
-      return out
-    })
-    harness.handle('get-audit-tail', async (args) => {
-      const cwd = (args && args.cwd) || '.'
-      try {
-        const st = await readState(cwd)
-        if (!st) return []
-        const rec = await recordPath(st.parsed, '')
-        const dir = await fs.resolve(`${rec}/audit`, { cwd })
-        const entries = await fs.listDir(dir)
-        const shards = entries.filter(e => e.type === 'file' && e.name.endsWith('.md'))
-        const lines = []
-        for (const shard of shards) {
-          const text = await fs.readText(shard.target)
-          for (const line of text.split('\n')) {
-            const t = line.trim()
-            if (t) lines.push(t)
-          }
-        }
-        lines.sort()
-        return lines.slice(-20)
-      } catch (e) { return [] }
-    })
-  },
 }
+
+export { apply, inject, name };

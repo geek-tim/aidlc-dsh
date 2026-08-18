@@ -20,3 +20,5 @@ aidlc-e2e-c
 aidlc-e2e-demo
 node_modules/
 .pnpm-store/
+packages/aidlc/host.dynamic.js
+packages/aidlc/client.dynamic.js

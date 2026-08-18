@@ -6,7 +6,8 @@
   "license": "MIT-0",
   "scripts": {
     "test": "node scripts/aidlc-state.test.mjs",
-    "check": "node -e \"new Function(require('fs').readFileSync('packages/aidlc/host.js','utf8')); new Function(require('fs').readFileSync('packages/aidlc/client.js','utf8')); new Function(require('fs').readFileSync('packages/aidlc/mcp-bridge.host.js','utf8')); console.log('payload syntax OK')\"",
+    "build:dynamic": "node scripts/build-dynamic.mjs",
+    "check": "node scripts/aidlc-state.test.mjs && node scripts/build-dynamic.mjs && node -e \"import('./packages/aidlc/host.js').then(()=>console.log('host.js ESM OK'))\" && node -e \"new Function(require('fs').readFileSync('packages/aidlc/client.js','utf8')); new Function(require('fs').readFileSync('packages/aidlc/mcp-bridge.host.js','utf8')); new Function(require('fs').readFileSync('packages/aidlc/host.dynamic.js','utf8')); console.log('client + mcp-bridge + host.dynamic OK')\"",
     "release": "changeset version && changeset publish"
   },
   "devDependencies": {

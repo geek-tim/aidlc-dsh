@@ -70,7 +70,21 @@ agent 执行阶段 ──▶ aidlc_artifact 写产物（注册表校验）
     ──▶ 可选：aidlc_gate_check（相位验证，Verified 标记）
 ```
 
-**关键机制：引擎内联**。`scripts/aidlc-state.mjs` 是唯一引擎源码；插件构建时将其剥离 `export` 后按标记 `// ==== stateEngine begin/end ====` 内联进 `packages/aidlc/host.js`（同源保证）。修改引擎后需重新内联 + `node scripts/aidlc-state.test.mjs`（323 断言）+ 语法门禁 `new Function(readFileSync('packages/aidlc/host.js'))`。
+**关键机制：引擎内联**。`scripts/aidlc-state.mjs` 是唯一引擎源码；插件构建时将其剥离 `export` 后按标记 `// ==== stateEngine begin/end ====` 内联进 `packages/aidlc/host.js`（同源保证）。修改引擎后需重新内联 + `node scripts/aidlc-state.test.mjs`（323 断言）+ `pnpm check`。
+
+**关键机制：单一源码 + 双形态**。`packages/aidlc/host.js` 是唯一插件源码（**标准 Cordis 插件 ESM 形态**，`dsh plugin add` 发布用）。`scripts/build-dynamic.mjs` 把它机械转换成 `host.dynamic.js`（**动态插件函数体形态**，开发期 `cordis_define` 加载用），避免两份代码漂移：
+
+```
+packages/aidlc/host.js        ← 唯一真相（标准 ESM：import/export + ctx.tools.register）
+        │  pnpm build:dynamic
+        ▼
+packages/aidlc/host.dynamic.js ← 生成产物（动态函数体：return {...} + harness.*）
+        │  bootstrap.host.js 读它并 apply（开发期秒级迭代，不转录 240KB）
+        ▼
+cordis_define 加载（调试）      │    dsh plugin add 安装（发布，重启持久）
+```
+
+转换规则（ESM → 动态）：去 import/export 壳 → `defineTool`→`harness.defineTool` → `ctx.tools.register(`→`harness.registerTool(ctx, ` → `return { inject, apply }` 包装。`ctx.get('fs')` 等在两形态通用，无需转换。
 
 ---
 

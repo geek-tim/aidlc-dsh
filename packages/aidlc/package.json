@@ -1,15 +1,26 @@
 {
   "name": "@aidlc-dsh/aidlc",
   "version": "1.1.0",
-  "description": "AWS AI-DLC v2 adaptive workflow for DeepSeek Harness — dynamic Cordis plugin (37 tools + UI), MCP bridge, and conductor preset in one package",
+  "description": "AWS AI-DLC v2 adaptive workflow for DeepSeek Harness — standard Cordis plugin (37 tools), MCP bridge, and conductor preset in one package",
   "license": "MIT-0",
   "private": false,
+  "main": "host.js",
+  "type": "module",
+  "dependencies": {
+    "@deepseek-ai/dsh-tools": "0.1.0-rc.6"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
   "files": [
     "host.js",
     "client.js",
     "bootstrap.host.js",
     "mcp-bridge.host.js",
     "probe-host.js",
+    "cordis.patch.yml",
     "preset"
   ],
   "keywords": [
