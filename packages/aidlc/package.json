@@ -8,7 +8,9 @@
   "main": "host.js",
   "exports": {
     ".": "./host.js",
-    "./client": "./client.js"
+    "./client": "./client.bundle.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
   },
   "dependencies": {
     "@deepseek-ai/dsh-tools": "0.1.0-rc.6",
@@ -31,12 +33,12 @@
   },
   "files": [
     "host.js",
-    "client.js",
     "bootstrap.host.js",
     "mcp-bridge.host.js",
     "probe-host.js",
     "cordis.patch.yml",
-    "preset"
+    "preset",
+    "client.bundle.js"
   ],
   "keywords": [
     "aidlc",

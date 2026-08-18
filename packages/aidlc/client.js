@@ -13,11 +13,13 @@ function apply(ctx) {
         if (s) { store.state = s; emit() }
       } catch (e) { /* panel keeps last state */ }
     }
-    // Session workspace root from the standard useSessions selector (render-time only).
+    // Session workspace root: prefer the sessionId prop (standard slot prop), else fall back to current.
     const sessionCwd = (props) => {
       const useSessions = props && props.useSessions
       if (!useSessions) return undefined
+      const sessionId = props && props.sessionId
       return useSessions((s) => {
+        if (sessionId !== undefined && s && s.byId && s.byId[sessionId]) return s.byId[sessionId].cwd
         const cur = s && s.current
         return cur && s.byId && s.byId[cur] ? s.byId[cur].cwd : undefined
       })
