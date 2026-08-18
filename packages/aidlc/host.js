@@ -1,6 +1,50 @@
 import { defineTool } from "@deepseek-ai/dsh-tools";
+import { TypertRemoteService, Remote } from "@deepseek-ai/dsh-typert-protocol";
 const name = "aidlc";
 const inject = ["tools", "fs", "shell", "subprocess", "agents", "commands"];
+class AidlcStateService extends TypertRemoteService {
+  constructor(ctx, helpers) {
+    super(ctx, "aidlcState");
+    this.helpers = helpers;
+  }
+  async getState(args) {
+    const { readState, recordPath, stageOf } = this.helpers;
+    const fs = this.ctx.get("fs");
+    const cwd = (args && args.cwd) || ".";
+    const st = await readState(cwd);
+    if (!st) return null;
+    const out = { fields: st.parsed.fields, phases: st.parsed.phases, checkboxes: st.parsed.checkboxes };
+    try {
+      const scope = st.parsed.fields["Scope"] || "mvp";
+      const execIds = stagesForScope(scope);
+      let nextGate = null;
+      for (const s of STAGES) {
+        if (!execIds.includes(s.id)) continue;
+        const mark = st.parsed.checkboxes[s.id];
+        if (!mark || mark === " ") { if (hasGate(s.id)) { nextGate = s.id; break; } }
+      }
+      if (nextGate) {
+        const rec = await recordPath(st.parsed, stageOf(nextGate));
+        const missing = gateRequired(stageOf(nextGate)).map(async (a) => {
+          const t = await fs.resolve(`${rec}/${a}`, { cwd });
+          const i = await fs.stat(t);
+          return !i;
+        });
+        out.gate = { stage: nextGate, phase: stageOf(nextGate), missing: await Promise.all(missing) };
+      }
+    } catch (e) { /* gate badge best-effort */ }
+    try {
+      const ledgerTarget = await fs.resolve(usageLedgerPath(), { cwd });
+      const ledgerInfo = await fs.stat(ledgerTarget);
+      if (ledgerInfo) {
+        const ledger = JSON.parse(await fs.readText(ledgerTarget));
+        out.usage = { in: ledger.totals.in, out: ledger.totals.out };
+      }
+    } catch (e) { /* usage best-effort */ }
+    return out;
+  }
+}
+
 function apply(ctx) {
     const fs = ctx.get('fs')
     if (fs === undefined) return
@@ -4335,6 +4379,13 @@ function composePlugins(plugins, opts = {}) {
       })
     }
 
+  const aidlcStateService = new AidlcStateService(ctx, { readState, recordPath, stageOf });
+  Remote("getState")(AidlcStateService.prototype.getState, {
+    name: "getState",
+    private: false,
+    static: false,
+    addInitializer(fn) { fn.call(aidlcStateService); },
+  });
 }
 
 export { apply, inject, name };

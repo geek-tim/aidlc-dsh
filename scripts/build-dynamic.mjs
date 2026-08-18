@@ -34,6 +34,15 @@ function esmToDynamic(esm) {
   c = c.replace(/^const name = .*\n/gm, "");
   c = c.replace(/^const inject = .*\n/gm, "");
 
+  // 移除标准 RPC service（动态形态用 harness.handle / host.call，不在此转换范围内）：
+  // class AidlcStateService extends TypertRemoteService { ... } 整个块
+  c = c.replace(/class AidlcStateService extends TypertRemoteService \{[\s\S]*?\n\}\n\n/, "");
+  // apply 结尾的 service 实例化 + Remote 标记块
+  c = c.replace(
+    /\n  const aidlcStateService = new AidlcStateService[\s\S]*?\n  \}\);\n/,
+    "\n"
+  );
+
   // function apply(ctx) { → apply(ctx) {
   c = c.replace(/^function apply\(ctx\) \{/m, "  apply(ctx) {");
 

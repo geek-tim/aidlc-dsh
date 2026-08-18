@@ -1,7 +1,7 @@
-return {
-  inject: ['timer'],
-  apply(ctx) {
-    const slots = ctx.get('slots')
+const React = require("react");
+const inject = ["slots", "timer", "remote"];
+function apply(ctx) {
+    const slots = ctx.slots
     if (slots === undefined) return
 
     const store = { open: false, state: null, listeners: new Set() }
@@ -9,7 +9,7 @@ return {
     const subscribe = (fn) => { store.listeners.add(fn); return () => store.listeners.delete(fn) }
     const refresh = async (cwd) => {
       try {
-        const s = await host.call('get-state', { cwd })
+        const s = await ctx.remote.aidlcState.getState({ cwd })
         if (s) { store.state = s; emit() }
       } catch (e) { /* panel keeps last state */ }
     }
@@ -149,5 +149,9 @@ return {
     slots.inject('conversation.composer.dock', () => slots.register(
       { name: 'conversation.composer.dock', id: 'aidlc-progress', order: 20 },
       (props) => React.createElement(ProgressBar, props)))
-  },
+
 }
+
+exports.apply = apply;
+exports.inject = inject;
+

@@ -22,3 +22,4 @@ node_modules/
 .pnpm-store/
 packages/aidlc/host.dynamic.js
 packages/aidlc/client.dynamic.js
+.superpowers/
