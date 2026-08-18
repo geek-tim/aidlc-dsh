@@ -3065,7 +3065,7 @@ function composePlugins(plugins, opts = {}) {
       async (args) => {
         const scope = detectScope(args.text)
         const ids = stagesForScope(scope)
-        await appendAudit(args.cwd || '.', 'SCOPE_DETECTED', { scope, input: args.text, source: 'keyword' })
+        await appendAuditBestEffort(args.cwd || '.', 'SCOPE_DETECTED', { scope, input: args.text, source: 'keyword' })
         return `${scope}: ${ids.length} stages execute — ${ids.join(', ')}`
       }))
 
@@ -4318,7 +4318,18 @@ function composePlugins(plugins, opts = {}) {
           const tail = lines.slice(-n).map(l => { try { const e = JSON.parse(l); return `${e.eventType} ${e.stage || ''} ${(e.timestamp || '').slice(11, 19)}` } catch (err) { return l } })
           return `AUDIT_TAIL (${tail.length}):\n${tail.join('\n') || '(empty)'}`
         }
-        return `unknown subcommand "${sub}". ${usage}`
+        // Intent free-text fallback: /aidlc <natural language> — scope-detect + auto-create (official intent-capture behaviour)
+        {
+          const st = await readState(cwd)
+          if (st) {
+            const p = st.parsed
+            return `WORKFLOW_RUNNING: scope=${p.fields['Scope'] || '?'} · current=${p.fields['Current Stage'] || '?'} · status=${p.fields['Status'] || '?'}\nAn active intent already exists — /aidlc report for details; start another with /aidlc intent <space> <label> <scope>.`
+          }
+          const scope = detectScope(raw)
+          await appendAudit(cwd, 'SCOPE_DETECTED', { scope, input: raw, source: 'slash-intent' })
+          const label = `${slugify(raw)}-${Date.now().toString(36)}`
+          return await intentCreateText(cwd, 'dev', label, 'Project', scope, raw)
+        }
       })
     }
 

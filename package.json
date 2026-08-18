@@ -6,7 +6,7 @@
   "license": "MIT-0",
   "scripts": {
     "test": "node scripts/aidlc-state.test.mjs",
-    "check": "node -e \"new Function(require('fs').readFileSync('packages/aidlc-core-plugin/host.js','utf8')); new Function(require('fs').readFileSync('packages/aidlc-core-plugin/client.js','utf8')); new Function(require('fs').readFileSync('packages/aidlc-mcp-bridge/host.js','utf8')); console.log('payload syntax OK')\"",
+    "check": "node -e \"new Function(require('fs').readFileSync('packages/aidlc/host.js','utf8')); new Function(require('fs').readFileSync('packages/aidlc/client.js','utf8')); new Function(require('fs').readFileSync('packages/aidlc/mcp-bridge.host.js','utf8')); console.log('payload syntax OK')\"",
     "release": "changeset version && changeset publish"
   },
   "devDependencies": {

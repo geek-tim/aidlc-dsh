@@ -25,7 +25,7 @@
 **设计原则**：
 
 1. **官方逐字兼容**：`aidlc-state.md` 为官方 schema v8；`intents.json`（UUIDv7）、`usage-ledger.json`（schemaVersion 1）、`runtime-graph.json`、`audit/` JSON 行、memory 日记（§13 四标题）均按官方布局。
-2. **自包含 vendored**：官方阶段定义 / persona / knowledge / state-format 全部 vendored 于 `preset/aidlc/reference/`，不依赖网络。
+2. **自包含 vendored**：官方阶段定义 / persona / knowledge / state-format 全部 vendored 于 `packages/aidlc/preset/reference/`，不依赖网络。
 3. **audit-first 原子性**：任何状态变更先写审计，审计失败则拒绝变更。
 4. **严格门禁**：相位边界 `aidlc_gate_check` 未 Verified 时 `aidlc_next` 拒绝推进；gated 阶段 commit 前必须有人工 HUMAN_TURN。
 5. **会话级隔离**：动态工具经 `harness.defineTool` + `ctx.tools.register` 注册到**调用方会话作用域**，其他会话不可见。
@@ -37,12 +37,12 @@
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│ L3 preset 层  preset/aidlc/                                  │
+│ L3 preset 层  packages/aidlc/preset/                        │
 │  agent.cordis.yml  conductor persona + 平台分流(bash/pwsh)    │
 │  skills/           5 个执行技能（core-workflow + 4 相位）      │
 │  reference/        vendored 官方内容（stages/personas/...）    │
 ├─────────────────────────────────────────────────────────────┤
-│ L2 插件层  packages/aidlc-core-plugin/（host.js + client.js）      │
+│ L2 插件层  packages/aidlc/（host.js + client.js）      │
 │  37 个 aidlc_* 工具注册（harness.defineTool → ctx.tools.register）│
 │  33 个 /aidlc-<stage> + 9 个 /aidlc-<scope> + /aidlc 主命令    │
 │  3 个 client RPC（状态面板 / 进度条 / 门禁徽章）                │
@@ -70,7 +70,7 @@ agent 执行阶段 ──▶ aidlc_artifact 写产物（注册表校验）
     ──▶ 可选：aidlc_gate_check（相位验证，Verified 标记）
 ```
 
-**关键机制：引擎内联**。`scripts/aidlc-state.mjs` 是唯一引擎源码；插件构建时将其剥离 `export` 后按标记 `// ==== stateEngine begin/end ====` 内联进 `packages/aidlc-core-plugin/host.js`（同源保证）。修改引擎后需重新内联 + `node scripts/aidlc-state.test.mjs`（323 断言）+ 语法门禁 `new Function(readFileSync('packages/aidlc-core-plugin/host.js'))`。
+**关键机制：引擎内联**。`scripts/aidlc-state.mjs` 是唯一引擎源码；插件构建时将其剥离 `export` 后按标记 `// ==== stateEngine begin/end ====` 内联进 `packages/aidlc/host.js`（同源保证）。修改引擎后需重新内联 + `node scripts/aidlc-state.test.mjs`（323 断言）+ 语法门禁 `new Function(readFileSync('packages/aidlc/host.js'))`。
 
 ---
 
@@ -234,7 +234,7 @@ Windows 验证清单见 `docs/USAGE-GUIDE.md` §7。
 ## 7. 测试策略
 
 1. **引擎单测**：`node scripts/aidlc-state.test.mjs` — 323 断言（状态迁移、scope 网格、事件、传感器、G23 组合、codekb、MCP 帧协议）。
-2. **载荷门禁**：`new Function(readFileSync('packages/aidlc-core-plugin/host.js','utf8'))` 语法校验 + host==disk 一致性。
+2. **载荷门禁**：`new Function(readFileSync('packages/aidlc/host.js','utf8'))` 语法校验 + host==disk 一致性。
 3. **e2e 沙箱**：`aidlc-e2e-*` 独立工作区全链路（intent → 阶段推进 → 门禁 → 审计核对）；D2 用官方 test-pro 插件、D3 用 codekb 夹具、D4 用 echo MCP 服务器。
 4. **验收文档**：`docs/VERIFICATION.md`、`docs/ACCEPTANCE-REPORT.md`。
 

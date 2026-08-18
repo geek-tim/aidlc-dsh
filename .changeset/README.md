@@ -20,10 +20,9 @@
 
 | 包 | 目录 | 说明 |
 |---|---|---|
-| `@aidlc-dsh/core-plugin` | `packages/aidlc-core-plugin` | AIDLC 主插件（37 工具 + UI），`host.js`/`client.js` 即 cordis_define 载荷 |
-| `@aidlc-dsh/mcp-bridge` | `packages/aidlc-mcp-bridge` | MCP 桥独立插件形态，`host.js` 即 cordis_define 载荷 |
+| `@aidlc-dsh/aidlc` | `packages/aidlc` | AIDLC 统一包：动态插件（`host.js`/`client.js` + `bootstrap.host.js` 引导）+ MCP 桥（`mcp-bridge.host.js`）+ conductor 预设（`preset/`） |
 
 ## 注意
 
 - 插件是 DSH 动态 Cordis 插件（源码即载荷），npm 发布暂未启用——版本号与 GitHub tag 保持同步。
-- 引擎变更（`scripts/aidlc-state.mjs`）后需重新内联进 `packages/aidlc-core-plugin/host.js` 再跑 `pnpm changeset`。
+- 引擎变更（`scripts/aidlc-state.mjs`）后需重新内联进 `packages/aidlc/host.js` 再跑 `pnpm changeset`。

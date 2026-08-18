@@ -84,7 +84,7 @@ node -e "new Function(require('fs').readFileSync(host.js,utf8))"   # 语法门�
 
 ## 附：MCP 桥（D4，已内联进本插件）
 
-本插件包含 `aidlc_mcp` 工具（零依赖 stdio MCP 客户端）：configure → connect → call → status → disconnect，远端工具以 `aidlc_mcp_<server>_<tool>` 注册进本会话。配置与示例见 [../aidlc-mcp-bridge/README.md](../aidlc-mcp-bridge/README.md)；也提供独立插件形态（`mcpa-*`，见 DR2）。
+本插件包含 `aidlc_mcp` 工具（零依赖 stdio MCP 客户端）：configure → connect → call → status → disconnect，远端工具以 `aidlc_mcp_<server>_<tool>` 注册进本会话。配置与示例见本包 `mcp-bridge.host.js`（独立形态，见 DR2）。
 
 ## 附：probe-host.js
 

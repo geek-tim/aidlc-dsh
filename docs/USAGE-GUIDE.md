@@ -10,17 +10,27 @@
 
 ### 1.1 安装 preset（一次性）
 
-1. 把 `preset/aidlc/` 复制到 `~/.dsh/.agent-presets/aidlc/`（DSH 会话外目录，需完整文件权限）。
+1. 把 `packages/aidlc/preset/` 复制到 `~/.dsh/.agent-presets/aidlc/`（DSH 会话外目录，需完整文件权限）。
 2. 新建会话时选择 **"AIDLC Conductor"** 预设（preset_list / preset_resolve 可见 `aidlc`）。
 
 ### 1.2 加载插件（每次 DSH 重启后重建）
 
-动态插件随 DSH 进程存活，**进程重启即丢失**——重启后按磁盘源码重建：
+动态插件随 DSH 进程存活，**进程重启即丢失**（重启电脑也一样）——重启后按磁盘源码重建。**推荐引导加载**（几 KB 载荷，避免转录 240KB）：
 
-1. 读 `packages/aidlc-core-plugin/host.js`（引擎已内联，含 37 个工具）与 `packages/aidlc-core-plugin/client.js`（UI 半）。
-2. `cordis_define`（kind=new，idPrefix 如 `aidl`；参数放顶层 `plugin`/`name`/`purpose`/`code`，code.host = host.js 全文，code.client = client.js 全文）。
-3. `cordis_run` 激活（Client 半可能需 UI 批准）。
-4. D4 MCP 桥（如需）：`packages/aidlc-core-plugin/host.js` 已含 `aidlc_mcp`，主插件重建后**无需**独立插件；若当前运行的是旧主插件，可单独重建独立 MCP 插件（`packages/aidlc-mcp-bridge/host.js`，见 `docs/DESIGN.md` DR2）。
+**方式 A：引导加载（推荐）**
+
+1. `cordis_define`：
+   - `code.host` = `packages/aidlc/bootstrap.host.js` 全文（~1.2KB，运行时从磁盘读 `host.js` 并应用）
+   - `code.client` = `packages/aidlc/client.js` 全文（140 行，UI 半）
+2. `cordis_run` 激活（Client 半可能需 UI 批准）。
+
+> ⚠️ `host.js`/`bootstrap.host.js` 是**函数体**（`return {...}`），若自行引导求值必须用 `new Function(content)()`，**不能**写 `new Function('return ' + content)()`——后者产生双重 `return` 的 SyntaxError，会触发 DSH `fatal load failure` 退出。
+
+**方式 B：完整转录（备选，不推荐）**
+
+把 `host.js`（240KB）全文填入 `code.host`。仅当引导加载不可用（如 fs 服务缺失）时使用。
+
+**D4 MCP 桥**：`host.js` 已含 `aidlc_mcp`，主插件重建后**无需**独立插件；若运行的是旧主插件，可单独重建独立 MCP 插件（`packages/aidlc/host.js`，见 `docs/DESIGN.md` DR2）。
 
 ### 1.3 启动一个新工作流
 
@@ -146,6 +156,8 @@ aidlc_intent_create space=dev label=my-project scope=feature userInput="构建�
 ---
 
 ## 3. 斜杠命令参考（/aidlc）
+
+**自然语言意图入口**：`/aidlc <任意描述>` —— 未匹配子命令时自动做**意图识别**（scope 检测 + 自动创建意图 + 初始化事件链）。例：`/aidlc 帮我构建一个用户认证服务` → `feature` scope、`intent-<时间戳>` 意图创建完成。
 
 ```
 /aidlc report                        # 状态总览
@@ -297,7 +309,7 @@ aidlc_intent_create space=dev label=my-project scope=feature userInput="构建�
 - 回滚：`cordis_run mode=run` 指定旧 packageId。
 - 注意：**最终 package 必须同时带 host + client 两半**，否则 UI 消失。
 - 工具重名冲突：若报 "tool ... is already registered"，先 `cordis_stop` 旧插件再 run 新版本（见 §1.2 重建流程）。
-- DSH 重启：动态插件全部丢失，按 §1.2 从 `packages/aidlc-core-plugin/host.js`/`client.js` 重建。
+- DSH 重启：动态插件全部丢失，按 §1.2 从 `packages/aidlc/host.js`/`client.js` 重建。
 
 ### 6.5 官方互操作
 
@@ -323,7 +335,7 @@ aidlc_intent_create space=dev label=my-project scope=feature userInput="构建�
 
 ```
 1. node -v                                   # ≥18（建议 LTS）
-2. 安装 preset：复制 preset/aidlc/ → %USERPROFILE%\.dsh\.agent-presets\aidlc\
+2. 安装 preset：复制 packages/aidlc/preset/ → %USERPROFILE%\.dsh\.agent-presets\aidlc\
 3. 启动 DSH，新会话选 "AIDLC Conductor" 预设
 4. node scripts/aidlc-state.test.mjs         # 期望 323 passed, 0 failed
 5. 重建插件（§1.2），跑一次完整流程：
@@ -346,8 +358,8 @@ node scripts/aidlc-state.test.mjs     # 323 断言全绿
 引擎为纯函数（`scripts/aidlc-state.mjs`），修改后重新内联进插件：
 
 ```
-node -e "...strip exports, splice between // ==== stateEngine begin/end ==== markers into packages/aidlc-core-plugin/host.js..."
-node -e "new Function(require('fs').readFileSync('packages/aidlc-core-plugin/host.js','utf8'))"   # 语法门禁
+node -e "...strip exports, splice between // ==== stateEngine begin/end ==== markers into packages/aidlc/host.js..."
+node -e "new Function(require('fs').readFileSync('packages/aidlc/host.js','utf8'))"   # 语法门禁
 ```
 
 然后按 `docs/superpowers/plans/` 各里程碑的验证清单在独立沙箱（aidlc-e2e-*）跑全链路。设计细节见 `docs/DESIGN.md`；对齐矩阵见 `docs/COMPATIBILITY.md`。
