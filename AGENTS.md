@@ -135,6 +135,22 @@ const cwd = useSessions((s) => s.byId[s.current]?.cwd);
 
 注意：`conversation.composer.dock` 有 `sessionId` prop；`shell.overlay` **没有**（只有 useSessions/useWorkspaces）——浮动面板拿不到 sessionId，只能用 current（有误差）。
 
+### 3.4b useSessions 等 hook 必须在组件顶层直接调用
+
+`useSessions`/`useSession`/`useWorkspaces` 是 **React hook**，必须在组件函数体内**顶层直接调用**。**不能包在普通辅助函数里**（如 `const cwd = sessionCwd(props)` 而 sessionCwd 内部调 useSessions）——违反 hooks 规则，React 无法追踪 hook 调用顺序，**会话切换时组件不重渲染、cwd 不更新**（进度条一直显示旧会话状态）。
+
+```js
+// ✅ 正确：组件顶层直接调 hook
+function ProgressBar(props) {
+  const useSessions = props.useSessions
+  const sessionId = props.sessionId
+  const cwd = useSessions((s) => sessionId !== undefined && s.byId ? s.byId[sessionId]?.cwd : undefined)
+  ...
+}
+// ❌ 错误：hook 包在普通函数里
+const sessionCwd = (props) => useSessions((s) => ...)   // 违反 hooks 规则
+```
+
 ### 3.5 bootstrap 双重 return → fatal load failure
 
 动态函数体是 `return {...}`，求值用 `new Function(content)()`。**绝不能写 `new Function('return ' + content)()`**（变成 `return return {...}`，SyntaxError → DSH `fatal load failure` 整个进程退出）。

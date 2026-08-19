@@ -6,30 +6,21 @@ window.__ModuleLoader__.load({
 const React = require("react");
 const inject = ["slots", "timer", "remote"];
 function apply(ctx) {
+    console.log("[aidlc:client] apply start");
     const slots = ctx.slots
-    if (slots === undefined) return
+    if (slots === undefined) { console.log("[aidlc:client] slots missing, abort"); return }
 
     const store = { open: false, state: null, listeners: new Set() }
     const emit = () => { for (const l of store.listeners) l() }
     const subscribe = (fn) => { store.listeners.add(fn); return () => store.listeners.delete(fn) }
     const refresh = async (cwd) => {
       try {
+        console.log("[aidlc:client] refresh cwd=", cwd);
         const s = await ctx.remote.aidlcState.getState({ cwd })
+        console.log("[aidlc:client] getState ->", s ? "state found" : "null");
         if (s) { store.state = s; emit() }
-      } catch (e) { /* panel keeps last state */ }
+      } catch (e) { console.log("[aidlc:client] getState error:", String((e && e.message) || e)); }
     }
-    // Session workspace root: prefer the sessionId prop (standard slot prop), else fall back to current.
-    const sessionCwd = (props) => {
-      const useSessions = props && props.useSessions
-      if (!useSessions) return undefined
-      const sessionId = props && props.sessionId
-      return useSessions((s) => {
-        if (sessionId !== undefined && s && s.byId && s.byId[sessionId]) return s.byId[sessionId].cwd
-        const cur = s && s.current
-        return cur && s.byId && s.byId[cur] ? s.byId[cur].cwd : undefined
-      })
-    }
-
     const phaseMeta = [
       { key: 'Initialization', short: 'INIT', color: '#9c27b0' },
       { key: 'Ideation', short: 'IDEA', color: '#4caf50' },
@@ -46,8 +37,17 @@ function apply(ctx) {
     function ProgressBar(props) {
       const [, force] = React.useState(0)
       React.useEffect(() => subscribe(() => force(x => x + 1)), [])
-      const cwd = sessionCwd(props)
+      const useSessions = props && props.useSessions
+      const sessionId = props && props.sessionId
+      const cwd = useSessions
+        ? useSessions((s) => {
+            if (sessionId !== undefined && s && s.byId && s.byId[sessionId]) return s.byId[sessionId].cwd
+            const cur = s && s.current
+            return cur && s.byId && s.byId[cur] ? s.byId[cur].cwd : undefined
+          })
+        : undefined
       React.useEffect(() => {
+        console.log("[aidlc:client] component sessionId=", sessionId, "cwd=", cwd)
         refresh(cwd)
         const disp = ctx.interval(() => refresh(cwd), 5000)
         return () => disp()
@@ -71,8 +71,17 @@ function apply(ctx) {
     function Panel(props) {
       const [, force] = React.useState(0)
       React.useEffect(() => subscribe(() => force(x => x + 1)), [])
-      const cwd = sessionCwd(props)
+      const useSessions = props && props.useSessions
+      const sessionId = props && props.sessionId
+      const cwd = useSessions
+        ? useSessions((s) => {
+            if (sessionId !== undefined && s && s.byId && s.byId[sessionId]) return s.byId[sessionId].cwd
+            const cur = s && s.current
+            return cur && s.byId && s.byId[cur] ? s.byId[cur].cwd : undefined
+          })
+        : undefined
       React.useEffect(() => {
+        console.log("[aidlc:client] component sessionId=", sessionId, "cwd=", cwd)
         refresh(cwd)
         const disp = ctx.interval(() => refresh(cwd), 5000)
         return () => disp()
@@ -156,6 +165,8 @@ function apply(ctx) {
     slots.inject('conversation.composer.dock', () => slots.register(
       { name: 'conversation.composer.dock', id: 'aidlc-progress', order: 20 },
       (props) => React.createElement(ProgressBar, props)))
+
+    console.log("[aidlc:client] apply done — 3 slots registered (toggle/panel/progress)");
 
 }
 

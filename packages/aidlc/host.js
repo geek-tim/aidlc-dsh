@@ -11,7 +11,9 @@ class AidlcStateService extends TypertRemoteService {
     const { readState, recordPath, stageOf } = this.helpers;
     const fs = this.ctx.get("fs");
     const cwd = (args && args.cwd) || ".";
+    console.log("[aidlc:host] getState cwd=", cwd);
     const st = await readState(cwd);
+    console.log("[aidlc:host] readState ->", st ? "found (state)" : "null (no workflow)");
     if (!st) return null;
     const out = { fields: st.parsed.fields, phases: st.parsed.phases, checkboxes: st.parsed.checkboxes };
     try {
